@@ -21,6 +21,20 @@ from app.services.seo_free import research
 logger = logging.getLogger(__name__)
 
 
+def _streamlit_secret(name: str) -> str:
+    from streamlit import secrets
+    from streamlit.errors import StreamlitSecretNotFoundError
+
+    try:
+        return str(secrets.get(name, "")).strip()
+    except StreamlitSecretNotFoundError:
+        return ""
+
+
+def _setting(name: str, default: str = "") -> str:
+    return _streamlit_secret(name) or os.getenv(name, "").strip() or default
+
+
 def _competitor_heading_lists(state: dict[str, Any]) -> list[list[dict[str, str]]]:
     return [
         [
@@ -107,26 +121,24 @@ def research_node(state: dict[str, Any]) -> dict[str, Any]:
 def _get_llm():
     project_root = Path(__file__).resolve().parents[2]
     load_dotenv(project_root / ".env")
-    provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+    provider = _setting("LLM_PROVIDER", "gemini").lower()
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
-            model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
+            model=_setting("OLLAMA_MODEL", "qwen2.5:7b"),
             temperature=0,
         )
     if provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        api_key = (
-            os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        ).strip()
+        api_key = _setting("GEMINI_API_KEY") or _setting("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError(
                 "Set GEMINI_API_KEY or GOOGLE_API_KEY in the project .env file."
             )
         return ChatGoogleGenerativeAI(
-            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+            model=_setting("GEMINI_MODEL", "gemini-2.5-flash"),
             api_key=api_key,
             vertexai=False,
             max_retries=0,
@@ -371,7 +383,7 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
         sitemap_links = _sitemap_link_suggestions(analysis)
         if sitemap_links:
             result["internal_links"] = sitemap_links
-        provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+        provider = _setting("LLM_PROVIDER", "gemini").lower()
         return {
             "enhancement": result,
             "llm_calls": calls + 1,

@@ -68,3 +68,8 @@ it generates metadata and an outline deterministically, displays the exact provi
 error, and avoids unsafely rewriting copy without complete locked facts. Long-sentence
 and dense-paragraph suggestions are enabled only after facts are extracted and are
 checked against those locked facts.
+
+For Streamlit Community Cloud, deploy `streamlit_app.py` from the `main` branch and
+add `GEMINI_API_KEY`, `LLM_PROVIDER`, and `GEMINI_MODEL` in the app's Settings →
+Secrets. The application reads Cloud secrets first and falls back to local `.env`
+settings; never commit `.env` or paste credentials into source files.

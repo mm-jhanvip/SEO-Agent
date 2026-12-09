@@ -66,6 +66,37 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Set GEMINI_API_KEY"):
                 _get_llm()
 
+    def test_streamlit_cloud_secrets_configure_gemini(self):
+        from app.graph import nodes
+
+        cloud_secrets = {
+            "LLM_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "offline-cloud-secret",
+            "GEMINI_MODEL": "gemini-2.5-flash",
+        }
+        with (
+            patch.object(
+                nodes,
+                "_streamlit_secret",
+                side_effect=lambda name: cloud_secrets.get(name, ""),
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "LLM_PROVIDER": "",
+                    "GEMINI_API_KEY": "",
+                    "GOOGLE_API_KEY": "",
+                    "GEMINI_MODEL": "",
+                },
+            ),
+            patch("langchain_google_genai.ChatGoogleGenerativeAI") as client,
+        ):
+            nodes._get_llm()
+
+        self.assertEqual(client.call_args.kwargs["api_key"], "offline-cloud-secret")
+        self.assertEqual(client.call_args.kwargs["model"], "gemini-2.5-flash")
+        self.assertFalse(client.call_args.kwargs["vertexai"])
+
     def test_pipeline_caps_calls_and_preserves_locked_facts(self):
         enhancement = Enhancement(
             score=86,
