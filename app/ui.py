@@ -1,0 +1,304 @@
+"""Streamlit workspace for SEO review, recommended copy, and export."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import streamlit as st
+
+from app.graph.workflow import seo_workflow
+from app.services.parser import SUPPORTED_EXTENSIONS
+
+
+def _markdown_report(result: dict[str, Any]) -> str:
+    document = result.get("document", {})
+    analysis = result.get("analysis", {})
+    baseline = result.get("baseline", {})
+    enhancement = result.get("enhancement", {})
+    lines = [
+        f"# Optimized case study: {document.get('filename', 'Case study')}",
+        "",
+        f"- **SEO score:** {enhancement.get('score', 0)}/100",
+        f"- **Recommendation mode:** {result.get('recommendation_mode', 'Rule-Based Fallback')}",
+        f"- **Search intent:** {analysis.get('intent') or 'Not classified'}",
+        f"- **Word count:** {document.get('word_count', 0)}",
+        "",
+        "## Keywords",
+    ]
+    for group in ("primary_keywords", "secondary_keywords", "long_tail_keywords"):
+        values = analysis.get(group, [])
+        lines.append(f"- **{group.replace('_', ' ').title()}:** {', '.join(values) or 'None'}")
+
+    lines.extend(["", "## On-page checklist"])
+    for item in baseline.get("checks", []):
+        lines.extend(
+            [
+                f"### {item['status'].upper()}: {item['item']}",
+                f"- **Where:** {item['location']}",
+                f"- **What:** {item['current']}",
+                f"- **How:** {item['action']}",
+                "```text",
+                item["replacement"],
+                "```",
+            ]
+        )
+
+    lines.extend(["", "## Recommended SEO elements"])
+    lines.extend(
+        [
+            f"- **Meta title ({len(enhancement.get('meta_title', ''))} chars):** "
+            f"{enhancement.get('meta_title', '')}",
+            f"- **Meta description ({len(enhancement.get('meta_description', ''))} chars):** "
+            f"{enhancement.get('meta_description', '')}",
+            f"- **URL slug:** {enhancement.get('slug', '')}",
+            f"- **H1:** {enhancement.get('h1_suggestion', '')}",
+            f"- **CTA:** {enhancement.get('cta', '')}",
+            "",
+            "### H1-H3 outline",
+            *[f"- {line}" for line in enhancement.get("outline", [])],
+            "",
+            "### FAQs",
+        ]
+    )
+    for faq in enhancement.get("faqs", []):
+        lines.append(f"- **{faq.get('question', '')}** {faq.get('answer', '')}")
+    for key, label in (
+        ("image_alt_text", "Image alt text"),
+        ("internal_links", "Internal link suggestions"),
+        ("external_links", "External link suggestions"),
+    ):
+        lines.extend(["", f"### {label}"])
+        lines.extend(f"- {value}" for value in enhancement.get(key, []))
+
+    lines.extend(["", "## Before -> After"])
+    for rewrite in enhancement.get("rewritten_sections", []):
+        lines.extend(
+            [
+                f"### {rewrite.get('location') or rewrite.get('section', 'Content')}",
+                f"**Why:** {rewrite.get('why') or 'Improves clarity and relevance.'}",
+                "**Before**",
+                "```text",
+                rewrite.get("before") or "(No original excerpt supplied.)",
+                "```",
+                "**After**",
+                "```text",
+                rewrite.get("text", ""),
+                "```",
+            ]
+        )
+    for rewrite in baseline.get("sentence_rewrites", []):
+        lines.extend(
+            [
+                f"### {rewrite['location']} (readability)",
+                "**Before**",
+                "```text",
+                rewrite["before"],
+                "```",
+                "**After**",
+                "```text",
+                rewrite["after"],
+                "```",
+            ]
+        )
+    lines.extend(["", "## Warnings"])
+    lines.extend(f"- {warning}" for warning in result.get("warnings", []))
+    if result.get("llm_error"):
+        lines.extend(["", "## Exact LLM error", "```text", result["llm_error"], "```"])
+    return "\n".join(lines)
+
+
+def _render_keyword_summary(analysis: dict[str, Any]) -> None:
+    st.subheader("Keyword and intent summary")
+    columns = st.columns(4)
+    groups = (
+        ("Primary", "primary_keywords"),
+        ("Secondary", "secondary_keywords"),
+        ("Long-tail", "long_tail_keywords"),
+    )
+    for column, (label, key) in zip(columns[:3], groups):
+        values = analysis.get(key, [])
+        with column:
+            st.markdown(f"**{label}**")
+            st.write(", ".join(values) if values else "No keyword signals available")
+    with columns[3]:
+        st.markdown("**Search intent**")
+        st.write(analysis.get("intent") or "Not classified")
+
+
+def _render_checklist(checks: list[dict[str, Any]]) -> None:
+    st.subheader("Actionable checklist · What → Where → How")
+    for item in checks:
+        badge = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL"}.get(
+            item.get("status", ""), "ℹ️ REVIEW"
+        )
+        with st.container(border=True):
+            st.markdown(f"**{badge} · {item['item']}**")
+            st.caption(f"Where: {item['location']} · Category: {item['category']}")
+            st.markdown("**What was found:**")
+            st.code(item["current"], language="text")
+            st.markdown(f"**How to improve:** {item['action']}")
+            st.code(item["replacement"], language="text")
+
+
+def _render_seo_elements(enhancement: dict[str, Any]) -> None:
+    st.subheader("Ready-to-use SEO elements")
+    left, right = st.columns(2)
+    with left:
+        title = enhancement.get("meta_title", "")
+        st.markdown(f"**Meta title · {len(title)} characters**")
+        st.code(title or "No title suggestion could be generated.", language="text")
+        description = enhancement.get("meta_description", "")
+        st.markdown(f"**Meta description · {len(description)} characters**")
+        st.code(description or "No description suggestion could be generated.", language="text")
+        st.markdown("**URL slug**")
+        st.code(enhancement.get("slug") or "case-study", language="text")
+        st.markdown("**H1 suggestion**")
+        st.code(enhancement.get("h1_suggestion") or "Add one descriptive H1.", language="text")
+        st.markdown("**CTA**")
+        st.code(enhancement.get("cta") or "Discuss how this approach could support your team's goals.", language="text")
+    with right:
+        st.markdown("**H1-H3 outline**")
+        outline = enhancement.get("outline", [])
+        st.code("\n".join(outline) if outline else "H1: Case study\nH2: Challenge\nH2: Approach\nH2: Results", language="text")
+        st.markdown("**FAQs**")
+        faqs = enhancement.get("faqs", [])
+        if faqs:
+            for faq in faqs:
+                with st.expander(faq.get("question", "Question")):
+                    st.write(faq.get("answer", ""))
+        else:
+            st.info("No FAQ suggestions returned.")
+    for key, label in (
+        ("image_alt_text", "Image alt texts"),
+        ("internal_links", "Internal link suggestions"),
+        ("external_links", "External link suggestions"),
+    ):
+        values = enhancement.get(key, [])
+        st.markdown(f"**{label}**")
+        st.code("\n".join(values) if values else "No verified suggestions from the available source.", language="text")
+
+
+def _render_rewrites(result: dict[str, Any]) -> None:
+    st.subheader("Content changes · Before → After")
+    baseline = result.get("baseline", {})
+    enhancement = result.get("enhancement", {})
+    rewrites = enhancement.get("rewritten_sections", [])
+    for rewrite in rewrites:
+        with st.container(border=True):
+            st.markdown(
+                f"**{rewrite.get('location') or rewrite.get('section', 'Content')}**"
+            )
+            st.caption(f"Why: {rewrite.get('why') or 'Improves clarity and relevance.'}")
+            before, after = st.columns(2)
+            with before:
+                st.markdown("**Before**")
+                st.code(rewrite.get("before") or "(No original excerpt supplied.)", language="text")
+            with after:
+                st.markdown("**After**")
+                st.code(rewrite.get("text", ""), language="text")
+    for rewrite in baseline.get("sentence_rewrites", []):
+        with st.container(border=True):
+            st.markdown(f"**{rewrite['location']} · readability**")
+            before, after = st.columns(2)
+            with before:
+                st.markdown("**Before**")
+                st.code(rewrite["before"], language="text")
+            with after:
+                st.markdown("**After**")
+                st.code(rewrite["after"], language="text")
+            st.caption("Word order and numeric fact strings are preserved; only clause breaks are added.")
+    if not rewrites and not baseline.get("sentence_rewrites"):
+        st.info("No safe text rewrite was needed or produced. Use the checklist for precise copy changes.")
+
+
+def _render_result(result: dict[str, Any]) -> None:
+    if result.get("errors") and not result.get("document"):
+        for error in result["errors"]:
+            st.error(error)
+        return
+
+    baseline = result.get("baseline", {})
+    enhancement = result.get("enhancement", {})
+    analysis = result.get("analysis", {})
+    mode = result.get("recommendation_mode", "Rule-Based Fallback")
+    error = result.get("llm_error", "")
+    if mode == "Rule-Based Fallback":
+        with st.container(border=True):
+            st.warning(
+                "Mode: Rule-Based Fallback. Deterministic recommendations are shown; "
+                "LLM rewrites are omitted unless fact preservation can be verified."
+            )
+            st.markdown("**Exact LLM error reason**")
+            if error:
+                st.code(error, language="text")
+            else:
+                st.code("No provider response was available.", language="text")
+    else:
+        st.success(f"Mode: {mode}")
+
+    score = enhancement.get("score", round(baseline.get("score", 0) * 100 / 60))
+    st.subheader("SEO score and category breakdown")
+    columns = st.columns(6)
+    columns[0].metric("Overall", f"{score}/100")
+    for column, category in zip(columns[1:], ("Content", "Metadata", "Structure", "Readability", "Links")):
+        detail = baseline.get("categories", {}).get(category, {})
+        column.metric(category, f"{detail.get('score', 0)}/100", f"{detail.get('passed', 0)}/{detail.get('total', 0)} checks")
+    st.progress(max(0, min(100, int(score))))
+    st.caption(
+        f"Deterministic baseline: {baseline.get('score', 0)}/60 · "
+        f"LLM calls used: {result.get('llm_calls', 0)}/2"
+    )
+
+    _render_keyword_summary(analysis)
+    _render_checklist(baseline.get("checks", []))
+    _render_seo_elements(enhancement)
+    _render_rewrites(result)
+
+    if enhancement.get("gap_analysis"):
+        st.subheader("Additional opportunities")
+        for item in enhancement["gap_analysis"]:
+            st.write(f"- {item}")
+    if result.get("warnings"):
+        with st.expander("Network and provider warnings"):
+            for warning in result["warnings"]:
+                st.warning(warning)
+    report = _markdown_report(result)
+    filename = re.sub(
+        r"[^A-Za-z0-9._-]+",
+        "-",
+        result.get("document", {}).get("filename", "case-study").rsplit(".", 1)[0],
+    )
+    st.download_button(
+        "Download Optimized Markdown (.md)",
+        data=report,
+        file_name=f"{filename}-optimized-seo.md",
+        mime="text/markdown",
+        type="primary",
+    )
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Case Study SEO Review",
+        page_icon="🔎",
+        layout="wide",
+    )
+    st.title("Case Study SEO Review Workspace")
+    st.caption(
+        "Deterministic on-page analysis, compact LLM recommendations, and a "
+        "copy-ready change list. At most two LLM calls per run."
+    )
+    uploaded = st.file_uploader(
+        "Upload a case study",
+        type=[extension.lstrip(".") for extension in sorted(SUPPORTED_EXTENSIONS)],
+    )
+    if uploaded and st.button("Analyze case study", type="primary"):
+        with st.spinner("Parsing, checking, researching and preparing recommendations..."):
+            result = seo_workflow.invoke(
+                {"filename": uploaded.name, "file_bytes": uploaded.getvalue()}
+            )
+        _render_result(result)
+
+
+main()

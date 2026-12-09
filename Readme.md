@@ -1,0 +1,68 @@
+# Project: Token-Optimized Case Study SEO Agent
+
+## 1. Goal & Architecture
+Build a lightweight, free-tool Python application that ingests uploaded case studies (`.pdf`, `.docx`, `.md`, `.html`), runs deterministic on-page SEO checks first, gathers free keyword/SERP signals, and executes **at most 2 compact LLM calls** to produce a 0–100 SEO score, gap analysis, missing SEO assets, and fact-preserved content rewrites.
+
+## 2. Tech Stack (100% Free / Open-Source)
+- **Parsing & NLP:** `pymupdf` (`fitz`), `python-docx`, `beautifulsoup4`, `textstat`
+- **Free SERP / Keywords:** `httpx` (Google Suggest endpoint `https://suggestqueries.google.com/complete/search`), `duckduckgo-search`
+- **Orchestration & Schemas:** `langgraph` (`StateGraph`), `pydantic` v2
+- **LLM Providers:** Local `Ollama` (`qwen2.5:7b` via `langchain-ollama`) or free-tier `Gemini` (`langchain-google-genai`), selected via `.env`
+- **UI & Config:** `streamlit`, `python-dotenv`
+
+## 3. Strict Token-Saving Rules (Mandatory)
+1. **Python Before LLM:** Compute word count, readability, heading hierarchy, meta/link checks, and baseline score in pure Python before invoking any LLM.
+2. **Input Slicing:** Never send full documents to an LLM. Send only: `headings` (max 15), `intro` (first 250 words), `tail` (last 200 words), `locked_facts`, and top 3 competitor `H1`–`H3` lists.
+3. **Max 2 LLM Calls per Run:**
+   - **Call 1 (`analyze_node`):** Extract `locked_facts` (numbers, metrics, tools, outcomes), classify search intent, cluster primary/secondary/long-tail keywords, and list failed/warned SEO checklist items.
+   - **Call 2 (`enhance_node`):** Generate Meta Title, Meta Description, URL Slug, H1–H3 outline, FAQs, Image Alt Text, Internal/External Link suggestions, CTA, rewritten sections, and final 0–100 score.
+4. **Compact JSON & Terse Prompts:** Use Pydantic `with_structured_output()` with short field names. Keep system prompts under 100 words.
+5. **Fact-Lock Guardrail:** Every metric, percentage, client name, and tool in `locked_facts` must remain 100% unchanged in rewritten copy.
+
+## 4. Exact File Structure to Generate
+```text
+seo-agent/
+├── .env.example
+├── requirements.txt
+├── data/
+│   └── sitemap_urls.txt
+└── app/
+    ├── __init__.py
+    ├── prompts.py           # Short (<100 words) system prompts
+    ├── schemas.py           # Pydantic models for LLM structured outputs
+    ├── services/
+    │   ├── __init__.py
+    │   ├── parser.py        # PDF, DOCX, MD, HTML extraction + slicing
+    │   ├── seo_free.py      # Google Suggest + DuckDuckGo competitor H1-H3 scraper
+    │   └── scorer.py        # Deterministic 0-60 baseline scorer & checklist checks
+    ├── graph/
+    │   ├── __init__.py
+    │   ├── state.py         # LangGraph TypedDict state
+    │   ├── nodes.py         # ingest -> research -> analyze -> enhance
+    │   └── workflow.py      # Compiled StateGraph
+    └── ui.py                # Streamlit app (upload, score gauge, checklist, diff, MD export)
+```
+
+## 5. Setup and Run
+
+Install the dependencies with `python -m pip install -r requirements.txt`, then copy
+`.env.example` to `.env`. Gemini is the default provider; set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in
+`.env` using a Google AI Studio API key. The default model is `gemini-2.5-flash`.
+Alternatively, set `LLM_PROVIDER=ollama`, start Ollama, and pull its configured model
+with `ollama pull qwen2.5:7b`.
+
+Run the interface with `streamlit run app/ui.py`. Add public page URLs to
+`data/sitemap_urls.txt` (one URL per line) to enable context-matched internal-link
+suggestions. Google Suggest and DuckDuckGo research are optional: network failures
+are reported in the results without preventing deterministic checks or the LLM stages.
+
+The workflow slices document text before either LLM stage, caps competitor heading
+lists at three, and invokes each LLM stage at most once per run. Rewrites that do not
+preserve every locked fact are withheld.
+
+The review workspace reports score categories, keyword intent, and a What/Where/How
+checklist with copy-ready replacements. When the LLM is unavailable or unconfigured,
+it generates metadata and an outline deterministically, displays the exact provider
+error, and avoids unsafely rewriting copy without complete locked facts. Long-sentence
+and dense-paragraph suggestions are enabled only after facts are extracted and are
+checked against those locked facts.
