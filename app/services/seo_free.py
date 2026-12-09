@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -12,6 +15,24 @@ from bs4 import BeautifulSoup
 logger = logging.getLogger(__name__)
 SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
 USER_AGENT = "SEOAgent/1.0 (public case-study heading research)"
+TITLE_STOPWORDS = {
+    "a", "an", "and", "case", "for", "from", "how", "in", "of", "on", "study",
+    "the", "to", "using", "with", "by", "successful", "success", "story",
+}
+OUTCOME_TERMS = {
+    "benefit", "benefits", "conversion", "conversions", "cost", "costs",
+    "efficiency", "engagement", "faster", "growth", "improve", "improved",
+    "improvement", "increase", "increased", "lead", "leads", "performance",
+    "productivity", "reduction", "reduce", "reduced", "retention", "revenue",
+    "roi", "sale", "sales", "savings", "scale", "scaling", "traffic",
+}
+TECHNOLOGY_TERMS = (
+    "generative ai", "machine learning", "google cloud", "amazon web services",
+    "salesforce", "shopify", "hubspot", "kubernetes", "snowflake", "databricks",
+    "ollama", "gemini", "aws", "azure", "gcp", "ai", "api", "crm", "erp",
+    "seo", "saas", "cloud", "analytics", "automation", "data", "platform",
+    "software", "technology", "service",
+)
 
 
 def _host(url: str) -> str:
@@ -32,6 +53,71 @@ def _request_failure(url: str, exc: Exception, source: str) -> str:
     return f"{source} at {_host(url)} could not be fetched; skipped."
 
 
+def extract_title_terms(title: str, filename: str = "") -> dict[str, Any]:
+    """Derive topic, technology/service, and outcome terms from a case-study title."""
+    filename_title = Path(filename).stem.replace("_", " ").replace("-", " ")
+    source = re.sub(r"\s+", " ", title or filename_title).strip()
+    if title and filename_title:
+        source = f"{source} {filename_title}"
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#'-]*", source.lower())
+    core = list(
+        dict.fromkeys(
+            word for word in words if word not in TITLE_STOPWORDS and not word.isdigit()
+        )
+    )
+    if not core:
+        return {
+            "core_topic": "",
+            "technology_service": "",
+            "outcome": "",
+            "title_core_terms": [],
+        }
+
+    source_lower = source.lower()
+    technology = next(
+        (term for term in TECHNOLOGY_TERMS if re.search(rf"\b{re.escape(term)}\b", source_lower)),
+        "",
+    )
+    if not technology:
+        technology = " ".join(core[: min(2, len(core))])
+    outcomes = [word for word in core if word in OUTCOME_TERMS]
+    topic_words = [word for word in core if word not in OUTCOME_TERMS]
+    topic = " ".join(topic_words[:5] or core[:5])
+    title_core_terms = list(
+        dict.fromkeys(
+            [phrase for phrase in (topic, technology, " ".join(outcomes[:3])) if phrase]
+            + core[:8]
+        )
+    )
+    return {
+        "core_topic": topic,
+        "technology_service": technology,
+        "outcome": " ".join(outcomes[:3]),
+        "title_core_terms": title_core_terms[:12],
+    }
+
+
+def title_trigger_queries(title: str, filename: str = "") -> list[str]:
+    """Build at most eight conversational and comparison Autocomplete queries."""
+    terms = extract_title_terms(title, filename)
+    topic = terms["core_topic"]
+    technology = terms["technology_service"] or topic
+    if not topic:
+        return []
+    queries = [
+        f"how to {topic}",
+        f"what is {topic}",
+        f"best way to use {technology}",
+        f"why use {technology}"
+        + (f" for {terms['outcome']}" if terms["outcome"] else ""),
+        f"{topic} architecture",
+        f"{topic} implementation",
+        f"{technology} vs alternatives",
+        f"{topic} benefits",
+    ]
+    return list(dict.fromkeys(re.sub(r"\s+", " ", query).strip() for query in queries))[:8]
+
+
 def google_suggestions(query: str, limit: int = 10) -> tuple[list[str], str | None]:
     if not query.strip():
         return [], None
@@ -39,7 +125,7 @@ def google_suggestions(query: str, limit: int = 10) -> tuple[list[str], str | No
         response = httpx.get(
             SUGGEST_URL,
             params={"client": "firefox", "q": query, "hl": "en"},
-            timeout=8.0,
+            timeout=5.0,
             headers={"User-Agent": USER_AGENT},
         )
         response.raise_for_status()
@@ -77,20 +163,41 @@ def _competitor_headings(url: str) -> dict[str, Any] | None:
     return {"url": url, "headings": headings}
 
 
-def research(query: str, max_competitors: int = 3) -> dict[str, Any]:
-    """Fetch suggestions and up to three public search-result heading lists."""
-    suggestions, error = google_suggestions(query)
+def research(
+    query: str, max_competitors: int = 3, filename: str = ""
+) -> dict[str, Any]:
+    """Fetch title-driven Autocomplete signals and up to three competitor outlines."""
+    terms = extract_title_terms(query, filename)
+    trigger_queries = title_trigger_queries(query, filename)
     result: dict[str, Any] = {
-        "suggestions": suggestions,
+        "title": query,
+        "title_terms": terms,
+        "title_trigger_queries": trigger_queries,
+        "autocomplete_suggestions": [],
+        "suggestions": [],
         "competitors": [],
-        "warnings": [error] if error else [],
+        "warnings": [],
     }
-    if not query.strip():
-        return result
+    if trigger_queries:
+        with ThreadPoolExecutor(max_workers=min(8, len(trigger_queries))) as pool:
+            suggestion_results = list(
+                pool.map(
+                    lambda trigger: google_suggestions(trigger, limit=5),
+                    trigger_queries,
+                )
+            )
+        for suggestions, error in suggestion_results:
+            result["autocomplete_suggestions"].extend(suggestions)
+            if error:
+                result["warnings"].append(error)
+        result["autocomplete_suggestions"] = list(
+            dict.fromkeys(result["autocomplete_suggestions"])
+        )[:20]
+        result["suggestions"] = result["autocomplete_suggestions"]
     try:
         from duckduckgo_search import DDGS
 
-        search_results = DDGS().text(query, max_results=max_competitors)
+        search_results = DDGS().text(terms["core_topic"] or query, max_results=max_competitors)
         for item in search_results or []:
             url = str(item.get("href") or item.get("url") or "")
             if not url:

@@ -30,6 +30,44 @@ def _markdown_report(result: dict[str, Any]) -> str:
         values = analysis.get(group, [])
         lines.append(f"- **{group.replace('_', ' ').title()}:** {', '.join(values) or 'None'}")
 
+    research = result.get("research", {})
+    geo = analysis.get("ai_overview_keywords", {})
+    lines.extend(["", "## Google AI Overview (GEO) Keywords & Answer Snippets"])
+    title_terms = geo.get("title_core_terms") or research.get("title_terms", {}).get(
+        "title_core_terms", []
+    )
+    lines.append(f"- **Title core terms:** {', '.join(title_terms) or 'None'}")
+    lines.extend(["", "### Title-derived trigger queries"])
+    lines.extend(
+        f"- {query}" for query in research.get("title_trigger_queries", [])
+    )
+    lines.extend(["", "### Google Autocomplete suggestions"])
+    lines.extend(
+        f"- {suggestion}" for suggestion in research.get("suggestions", [])
+    )
+    lines.extend(["", "### AI Overview queries and direct answers"])
+    queries = geo.get("ai_overview_queries", [])
+    snippets = geo.get("direct_answer_snippets", [])
+    if queries or snippets:
+        for index, query in enumerate(queries):
+            snippet = snippets[index] if index < len(snippets) else ""
+            lines.extend(
+                [
+                    f"**Query:** {query}",
+                    "**Direct answer snippet:**",
+                    "```text",
+                    snippet or "No grounded answer snippet was returned for this query.",
+                    "```",
+                ]
+            )
+        for snippet in snippets[len(queries):]:
+            lines.extend(["**Direct answer snippet:**", "```text", snippet, "```"])
+    else:
+        lines.append(
+            "Grounded answer snippets were not generated; review the title-derived "
+            "queries above and provide additional source evidence before publishing."
+        )
+
     lines.extend(["", "## On-page checklist"])
     for item in baseline.get("checks", []):
         lines.extend(
@@ -124,6 +162,56 @@ def _render_keyword_summary(analysis: dict[str, Any]) -> None:
     with columns[3]:
         st.markdown("**Search intent**")
         st.write(analysis.get("intent") or "Not classified")
+
+
+def _render_geo_section(result: dict[str, Any]) -> None:
+    st.subheader("Google AI Overview (GEO) Keywords & Answer Snippets")
+    research = result.get("research", {})
+    geo = result.get("analysis", {}).get("ai_overview_keywords", {})
+    title_terms = geo.get("title_core_terms") or research.get("title_terms", {}).get(
+        "title_core_terms", []
+    )
+    st.markdown("**Title core terms**")
+    st.write(", ".join(title_terms) if title_terms else "No title terms were extracted.")
+
+    queries_column, suggestions_column = st.columns(2)
+    with queries_column:
+        st.markdown("**Title-derived trigger queries**")
+        trigger_queries = research.get("title_trigger_queries", [])
+        if trigger_queries:
+            st.code("\n".join(trigger_queries), language="text")
+        else:
+            st.write("No title-derived queries available.")
+    with suggestions_column:
+        st.markdown("**Google Autocomplete suggestions**")
+        suggestions = research.get("suggestions", [])
+        if suggestions:
+            st.code("\n".join(suggestions), language="text")
+        else:
+            st.write("Autocomplete suggestions unavailable.")
+
+    st.markdown("**Copy-ready AI Overview direct answers**")
+    ai_queries = geo.get("ai_overview_queries", [])
+    snippets = geo.get("direct_answer_snippets", [])
+    if not ai_queries and not snippets:
+        st.info(
+            "Grounded answer snippets were not generated. Add source evidence or "
+            "retry analysis before publishing answers."
+        )
+        return
+    for index, query in enumerate(ai_queries):
+        snippet = snippets[index] if index < len(snippets) else ""
+        with st.container(border=True):
+            st.markdown(f"**{query}**")
+            if snippet:
+                st.code(snippet, language="text")
+                st.caption(f"{len(snippet.split())} words · verify against the source before publishing.")
+            else:
+                st.info("No grounded answer snippet was returned for this query.")
+    for snippet in snippets[len(ai_queries):]:
+        with st.container(border=True):
+            st.code(snippet, language="text")
+            st.caption(f"{len(snippet.split())} words · verify against the source before publishing.")
 
 
 def _render_checklist(checks: list[dict[str, Any]]) -> None:
@@ -251,6 +339,7 @@ def _render_result(result: dict[str, Any]) -> None:
     )
 
     _render_keyword_summary(analysis)
+    _render_geo_section(result)
     _render_checklist(baseline.get("checks", []))
     _render_seo_elements(enhancement)
     _render_rewrites(result)

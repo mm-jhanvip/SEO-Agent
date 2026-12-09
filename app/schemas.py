@@ -3,6 +3,12 @@
 from pydantic import BaseModel, Field
 
 
+class AIOverviewKeywords(BaseModel):
+    title_core_terms: list[str] = Field(default_factory=list)
+    ai_overview_queries: list[str] = Field(default_factory=list)
+    direct_answer_snippets: list[str] = Field(default_factory=list)
+
+
 class Analysis(BaseModel):
     locked_facts: list[str] = Field(default_factory=list)
     intent: str = ""
@@ -11,6 +17,7 @@ class Analysis(BaseModel):
     long_tail_keywords: list[str] = Field(default_factory=list)
     failed_items: list[str] = Field(default_factory=list)
     warned_items: list[str] = Field(default_factory=list)
+    ai_overview_keywords: AIOverviewKeywords = Field(default_factory=AIOverviewKeywords)
 
 
 class FAQ(BaseModel):

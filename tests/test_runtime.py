@@ -11,7 +11,12 @@ from streamlit.testing.v1 import AppTest
 from app.graph.workflow import seo_workflow
 from app.schemas import Analysis, Enhancement, Rewrite
 from app.services.scorer import check_seo, fallback_seo_elements
-from app.services.seo_free import research
+from app.services.seo_free import (
+    extract_title_terms,
+    google_suggestions,
+    research,
+    title_trigger_queries,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +26,14 @@ SAMPLE_TEXT = (
 )
 RESEARCH = {
     "suggestions": [],
+    "title": "Case Study: Acme",
+    "title_terms": {
+        "core_topic": "acme",
+        "technology_service": "acme",
+        "outcome": "",
+        "title_core_terms": ["acme"],
+    },
+    "title_trigger_queries": ["how to acme", "what is acme"],
     "competitors": [
         {
             "url": "https://example.test",
@@ -33,6 +46,17 @@ ANALYSIS = Analysis(
     locked_facts=["Acme", "15%"],
     intent="informational",
     primary_keywords=["case study"],
+    ai_overview_keywords={
+        "title_core_terms": ["Acme", "growth"],
+        "ai_overview_queries": ["How did Acme achieve growth?"],
+        "direct_answer_snippets": [
+            "The case study reports that Acme achieved 15% growth. It describes the "
+            "challenge, approach, and documented outcome for readers evaluating a "
+            "similar initiative. The source does not establish that the same result "
+            "will apply elsewhere, so teams should review the original context and "
+            "validate its methods against their own requirements."
+        ],
+    },
 )
 
 
@@ -121,12 +145,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(invoke.call_count, 2)
         self.assertEqual(result["llm_calls"], 2)
         self.assertTrue(result["enhancement"]["rewritten_sections"])
+        self.assertIn("ai_overview_keywords", result["analysis"])
         for call in invoke.call_args_list:
             payload = call.args[2]
             self.assertLessEqual(len(payload["headings"]), 15)
             self.assertLessEqual(len(payload["intro"].split()), 250)
             self.assertLessEqual(len(payload["tail"].split()), 200)
             self.assertLessEqual(len(payload["competitors"]), 3)
+        title_signals = invoke.call_args_list[0].args[2]["title_signals"]
+        self.assertLessEqual(len(title_signals["trigger_queries"]), 8)
+        self.assertIn("acme", title_signals["core_terms"])
 
     def test_pipeline_withholds_rewrite_that_drops_a_locked_fact(self):
         enhancement = Enhancement(
@@ -236,6 +264,59 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("skipped", result["warnings"][0])
         self.assertNotIn("Forbidden", result["warnings"][0])
 
+    def test_title_driven_autocomplete_is_capped_and_bounded(self):
+        suggestions_called = []
+
+        def fake_suggestions(query, limit):
+            suggestions_called.append((query, limit))
+            return ([f"{query} example"], None)
+
+        with (
+            patch(
+                "app.services.seo_free.google_suggestions",
+                side_effect=fake_suggestions,
+            ),
+            patch("duckduckgo_search.DDGS") as ddgs,
+        ):
+            ddgs.return_value.text.return_value = []
+            result = research(
+                "Acme AWS migration reduced costs by 20%",
+                filename="acme_aws_cost_reduction_case_study.md",
+            )
+
+        terms = extract_title_terms(
+            "Acme AWS migration reduced costs by 20%",
+            "acme_aws_cost_reduction_case_study.md",
+        )
+        queries = title_trigger_queries(
+            "Acme AWS migration reduced costs by 20%",
+            "acme_aws_cost_reduction_case_study.md",
+        )
+        self.assertIn("aws", terms["technology_service"])
+        self.assertTrue(terms["outcome"])
+        self.assertLessEqual(len(queries), 8)
+        self.assertEqual(len(suggestions_called), len(queries))
+        self.assertLessEqual(len(suggestions_called), 8)
+        self.assertTrue(all(limit == 5 for _, limit in suggestions_called))
+        self.assertTrue(any(query.startswith("how to ") for query in queries))
+        self.assertTrue(any(query.endswith(" architecture") for query in queries))
+        self.assertTrue(any(" vs " in query for query in queries))
+        self.assertEqual(result["title_trigger_queries"], queries)
+        self.assertEqual(len(result["suggestions"]), len(queries))
+
+    def test_google_autocomplete_uses_five_second_timeout(self):
+        response = httpx.Response(
+            200,
+            json=["query", ["suggestion"]],
+            request=httpx.Request("GET", "https://suggestqueries.google.com"),
+        )
+        with patch("app.services.seo_free.httpx.get", return_value=response) as get:
+            values, error = google_suggestions("how to use a service")
+
+        self.assertEqual(values, ["suggestion"])
+        self.assertIsNone(error)
+        self.assertEqual(get.call_args.kwargs["timeout"], 5.0)
+
     def test_rule_based_metadata_lengths_and_actionable_checklist(self):
         document = {
             "filename": "acme-case-study.md",
@@ -336,6 +417,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(
             any("Case Study SEO Review Workspace" in str(item.value) for item in app.title)
         )
+
+    def test_geo_queries_and_answer_snippets_are_exported(self):
+        from app.ui import _markdown_report
+
+        report = _markdown_report(
+            {
+                "document": {"filename": "acme.md"},
+                "analysis": ANALYSIS.model_dump(),
+                "research": RESEARCH,
+                "enhancement": {},
+                "baseline": {},
+            }
+        )
+
+        self.assertIn("Google AI Overview (GEO) Keywords & Answer Snippets", report)
+        self.assertIn("How did Acme achieve growth?", report)
+        self.assertIn("15% growth", report)
 
 
 if __name__ == "__main__":

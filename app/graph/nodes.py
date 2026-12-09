@@ -107,11 +107,11 @@ def research_node(state: dict[str, Any]) -> dict[str, Any]:
     if not state.get("document"):
         return {"research": {"suggestions": [], "competitors": [], "warnings": []}}
     document = state["document"]
-    query = document.get("title") or next(
+    query = next(
         (heading["text"] for heading in document["headings"] if heading["level"] == "h1"),
-        document["filename"],
+        document.get("title") or document["filename"],
     )
-    result = research(query)
+    result = research(query, filename=document.get("filename", ""))
     return {
         "research": result,
         "warnings": list(state.get("warnings", [])) + result.get("warnings", []),
@@ -245,8 +245,19 @@ def analyze_node(state: dict[str, Any]) -> dict[str, Any]:
     document = state["document"]
     facts = candidate_facts(document.get("text", ""))
     slices = slice_for_llm(document, facts)
+    research_result = state.get("research", {})
+    title_terms = research_result.get("title_terms", {})
     payload = {
         **slices,
+        "title_signals": {
+            "title": research_result.get("title") or document.get("title", ""),
+            "core_terms": title_terms.get("title_core_terms", [])[:12],
+            "topic": title_terms.get("core_topic", ""),
+            "technology_service": title_terms.get("technology_service", ""),
+            "outcome": title_terms.get("outcome", ""),
+            "trigger_queries": research_result.get("title_trigger_queries", [])[:8],
+            "autocomplete_suggestions": research_result.get("suggestions", [])[:8],
+        },
         "checklist": [
             {"item": item["item"], "status": item["status"]}
             for item in state.get("baseline", {}).get("checks", [])

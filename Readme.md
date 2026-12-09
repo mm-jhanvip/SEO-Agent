@@ -12,9 +12,9 @@ Build a lightweight, free-tool Python application that ingests uploaded case stu
 
 ## 3. Strict Token-Saving Rules (Mandatory)
 1. **Python Before LLM:** Compute word count, readability, heading hierarchy, meta/link checks, and baseline score in pure Python before invoking any LLM.
-2. **Input Slicing:** Never send full documents to an LLM. Send only: `headings` (max 15), `intro` (first 250 words), `tail` (last 200 words), `locked_facts`, and top 3 competitor `H1`–`H3` lists.
+2. **Input Slicing:** Never send full documents to an LLM. Send only: `headings` (max 15), `intro` (first 250 words), `tail` (last 200 words), `locked_facts`, compact title-derived signals, checklist findings, and top 3 competitor `H1`–`H3` lists.
 3. **Max 2 LLM Calls per Run:**
-   - **Call 1 (`analyze_node`):** Extract `locked_facts` (numbers, metrics, tools, outcomes), classify search intent, cluster primary/secondary/long-tail keywords, and list failed/warned SEO checklist items.
+   - **Call 1 (`analyze_node`):** Extract `locked_facts` (numbers, metrics, tools, outcomes), classify search intent, cluster primary/secondary/long-tail keywords, list failed/warned SEO checklist items, and generate title-derived Google AI Overview queries with grounded answer snippets.
    - **Call 2 (`enhance_node`):** Generate Meta Title, Meta Description, URL Slug, H1–H3 outline, FAQs, Image Alt Text, Internal/External Link suggestions, CTA, rewritten sections, and final 0–100 score.
 4. **Compact JSON & Terse Prompts:** Use Pydantic `with_structured_output()` with short field names. Keep system prompts under 100 words.
 5. **Fact-Lock Guardrail:** Every metric, percentage, client name, and tool in `locked_facts` must remain 100% unchanged in rewritten copy.
@@ -55,15 +55,19 @@ Run the interface from the project directory with `python -m streamlit run strea
 The root launcher adds the project package path so imports work even if Streamlit
 is started from another current directory. Add public page URLs to
 `data/sitemap_urls.txt` (one URL per line) to enable context-matched internal-link
-suggestions. Google Suggest and DuckDuckGo research are optional: network failures
-are reported in the results without preventing deterministic checks or the LLM stages.
+suggestions. Google Autocomplete expands a case-study title into at most eight
+trigger queries with a five-second request timeout. Google Suggest and DuckDuckGo
+research are optional: network failures are reported in the results without
+preventing deterministic checks or the LLM stages.
 
 The workflow slices document text before either LLM stage, caps competitor heading
 lists at three, and invokes each LLM stage at most once per run. Rewrites that do not
 preserve every locked fact are withheld.
 
-The review workspace reports score categories, keyword intent, and a What/Where/How
-checklist with copy-ready replacements. When the LLM is unavailable or unconfigured,
+The review workspace reports score categories, keyword intent, title-derived GEO
+queries, Google Autocomplete suggestions, and factual direct-answer snippets in the
+UI and Markdown export, alongside a What/Where/How checklist with copy-ready
+replacements. When the LLM is unavailable or unconfigured,
 it generates metadata and an outline deterministically, displays the exact provider
 error, and avoids unsafely rewriting copy without complete locked facts. Long-sentence
 and dense-paragraph suggestions are enabled only after facts are extracted and are
