@@ -51,7 +51,9 @@ Install the dependencies with `python -m pip install -r requirements.txt`, then 
 Alternatively, set `LLM_PROVIDER=ollama`, start Ollama, and pull its configured model
 with `ollama pull qwen2.5:7b`.
 
-Run the interface with `streamlit run app/ui.py`. Add public page URLs to
+Run the interface from the project directory with `python -m streamlit run streamlit_app.py`.
+The root launcher adds the project package path so imports work even if Streamlit
+is started from another current directory. Add public page URLs to
 `data/sitemap_urls.txt` (one URL per line) to enable context-matched internal-link
 suggestions. Google Suggest and DuckDuckGo research are optional: network failures
 are reported in the results without preventing deterministic checks or the LLM stages.

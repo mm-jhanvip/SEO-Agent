@@ -300,7 +300,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["enhancement"]["rewritten_sections"], [])
 
     def test_streamlit_ui_starts(self):
-        app = AppTest.from_file(str(ROOT / "app" / "ui.py")).run(timeout=30)
+        app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run(timeout=30)
         self.assertFalse(app.exception, app.exception)
         self.assertTrue(
             any("Case Study SEO Review Workspace" in str(item.value) for item in app.title)

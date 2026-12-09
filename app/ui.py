@@ -301,4 +301,5 @@ def main() -> None:
         _render_result(result)
 
 
-main()
+if __name__ == "__main__":
+    main()
