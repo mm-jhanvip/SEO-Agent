@@ -67,7 +67,9 @@ preserve every locked fact are withheld.
 The review workspace reports score categories, keyword intent, title-derived GEO
 queries, Google Autocomplete suggestions, and factual direct-answer snippets in the
 UI and Markdown export, alongside a What/Where/How checklist with copy-ready
-replacements. When the LLM is unavailable or unconfigured,
+replacements. The displayed 0–100 score is calculated deterministically from the
+uploaded document's content length, metadata lengths, heading structure,
+readability, and links; it does not use the LLM's suggested score. When the LLM is unavailable or unconfigured,
 it generates metadata and an outline deterministically, displays the exact provider
 error, and avoids unsafely rewriting copy without complete locked facts. Long-sentence
 and dense-paragraph suggestions are enabled only after facts are extracted and are

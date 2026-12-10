@@ -208,7 +208,7 @@ def _fallback_recommendations(
         "internal_links": _sitemap_link_suggestions(analysis),
         "external_links": [],
         "rewritten_sections": [],
-        "score": round(baseline.get("score", 0) * 100 / 60),
+        "score": baseline.get("quality_score", 0),
         "gap_analysis": gap_items,
         "fallback_reason": error,
     }
@@ -380,6 +380,7 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             "",
         )
         result = _fill_missing_recommendations(result, fallback)
+        result["score"] = state.get("baseline", {}).get("quality_score", 0)
         rewrite = _all_rewrite_text(result)
         missing_facts = [
             fact

@@ -25,7 +25,7 @@ def _markdown_report(result: dict[str, Any]) -> str:
     lines = [
         f"# Optimized case study: {document.get('filename', 'Case study')}",
         "",
-        f"- **SEO score:** {enhancement.get('score', 0)}/100",
+        f"- **SEO score:** {baseline.get('quality_score', enhancement.get('score', 0))}/100",
         f"- **Recommendation mode:** {result.get('recommendation_mode', 'Rule-Based Fallback')}",
         f"- **Search intent:** {analysis.get('intent') or 'Not classified'}",
         f"- **Word count:** {document.get('word_count', 0)}",
@@ -354,7 +354,10 @@ def _render_result(result: dict[str, Any]) -> None:
     else:
         st.success(f"Mode: {mode}")
 
-    score = enhancement.get("score", round(baseline.get("score", 0) * 100 / 60))
+    score = baseline.get(
+        "quality_score",
+        enhancement.get("score", round(baseline.get("score", 0) * 100 / 60)),
+    )
     st.subheader("SEO score and category breakdown")
     columns = st.columns(6)
     columns[0].markdown("[**Overall ↓**](#seo-checklist)")
@@ -370,7 +373,7 @@ def _render_result(result: dict[str, Any]) -> None:
         )
     st.progress(max(0, min(100, int(score))))
     st.caption(
-        f"Deterministic baseline: {baseline.get('score', 0)}/60 · "
+        f"Deterministic quality score: {score}/100 · "
         f"LLM calls used: {result.get('llm_calls', 0)}/2"
     )
 

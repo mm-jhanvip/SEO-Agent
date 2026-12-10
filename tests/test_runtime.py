@@ -144,6 +144,9 @@ class RuntimeTests(unittest.TestCase):
 
         self.assertEqual(invoke.call_count, 2)
         self.assertEqual(result["llm_calls"], 2)
+        self.assertEqual(
+            result["enhancement"]["score"], result["baseline"]["quality_score"]
+        )
         self.assertTrue(result["enhancement"]["rewritten_sections"])
         self.assertIn("ai_overview_keywords", result["analysis"])
         for call in invoke.call_args_list:
@@ -354,6 +357,50 @@ class RuntimeTests(unittest.TestCase):
         self.assertLessEqual(len(extreme["meta_title"]), 60)
         self.assertGreaterEqual(len(extreme["meta_description"]), 140)
         self.assertLessEqual(len(extreme["meta_description"]), 160)
+
+    def test_quality_score_changes_with_uploaded_content_and_metadata(self):
+        base_document = {
+            "filename": "case-study.html",
+            "title": "",
+            "meta_description": "",
+            "text": "Simple text. " * 35,
+            "word_count": len(("Simple text. " * 35).split()),
+            "headings": [],
+            "links": [],
+        }
+        short_score = check_seo(base_document)["quality_score"]
+        improved_document = {
+            **base_document,
+            "title": "B2B Platform Implementation Case Study: Improved Results",
+            "meta_description": (
+                "A detailed case study describing the documented B2B platform "
+                "implementation, including the challenge, approach, and results "
+                "for teams considering a similar solution."
+            ),
+            "text": "A clear solution helps teams. " * 150,
+            "word_count": len(("A clear solution helps teams. " * 150).split()),
+            "headings": [
+                {"level": "h1", "text": "Platform implementation"},
+                {"level": "h2", "text": "Challenge"},
+                {"level": "h2", "text": "Results"},
+            ],
+            "links": [
+                "/services",
+                "https://example.com/reference",
+                "/case-studies",
+            ],
+        }
+        improved_score = check_seo(improved_document)["quality_score"]
+
+        self.assertGreater(improved_score, short_score)
+        self.assertNotEqual(
+            check_seo(base_document)["categories"]["Content"]["score"],
+            check_seo(improved_document)["categories"]["Content"]["score"],
+        )
+        self.assertGreater(
+            check_seo(improved_document)["categories"]["Metadata"]["score"],
+            check_seo(base_document)["categories"]["Metadata"]["score"],
+        )
 
     def test_long_sentence_suggestion_preserves_source_words_and_metrics(self):
         long_sentence = (

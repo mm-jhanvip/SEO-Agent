@@ -147,6 +147,13 @@ def _split_dense_paragraph(paragraph: str, locked_facts: list[str]) -> str:
     return replacement
 
 
+def _range_score(value: int, minimum: int, maximum: int) -> float:
+    if minimum <= value <= maximum:
+        return 100.0
+    distance = minimum - value if value < minimum else value - maximum
+    return max(0.0, 100.0 - (distance / max(minimum, maximum)) * 100.0)
+
+
 def check_seo(
     document: dict[str, Any],
     locked_facts: list[str] | None = None,
@@ -421,14 +428,56 @@ def check_seo(
         category_checks = [item for item in checks if item["category"] == category]
         category_passed = sum(item["status"] == "pass" for item in category_checks)
         categories[category] = {
-            "score": round(100 * category_passed / len(category_checks))
-            if category_checks
-            else 0,
             "passed": category_passed,
             "total": len(category_checks),
         }
+
+    content_score = min(100.0, word_count * 100.0 / 500)
+    title_score = _range_score(len(title), 50, 60) if title else 0.0
+    description_score = _range_score(len(description), 140, 160) if description else 0.0
+    metadata_score = (title_score + description_score) / 2
+    structure_score = (
+        (100.0 if len(h1_items) == 1 else 0.0) * 0.4
+        + min(100.0, len(heading_items) * 25.0) * 0.3
+        + (100.0 if hierarchy_valid else 0.0) * 0.3
+    )
+    flesch_score = (
+        max(0.0, min(100.0, readability * 100.0 / 60))
+        if readability is not None
+        else 0.0
+    )
+    long_sentence_ratio = len(sentence_items) / max(1, len(_sentences(text)))
+    sentence_score = max(0.0, 100.0 * (1.0 - long_sentence_ratio))
+    paragraph_score = (
+        min(100.0, len(paragraphs) * 100.0 / 3)
+        if len(paragraphs) < 3
+        else 100.0
+    )
+    if long_paragraphs:
+        paragraph_score *= max(
+            0.0,
+            1.0
+            - sum(len(paragraph.split()) - 120 for _, paragraph in long_paragraphs)
+            / max(1, word_count),
+        )
+    readability_score = (
+        flesch_score * 0.6 + sentence_score * 0.2 + paragraph_score * 0.2
+    )
+    link_score = min(100.0, len(links) * 100.0 / 3)
+    category_scores = {
+        "Content": content_score,
+        "Metadata": metadata_score,
+        "Structure": structure_score,
+        "Readability": readability_score,
+        "Links": link_score,
+    }
+    for category, score in category_scores.items():
+        categories[category]["score"] = round(score)
+    quality_score = round(sum(category_scores.values()) / len(category_scores))
+
     return {
         "score": round(60 * passed / len(checks)),
+        "quality_score": quality_score,
         "checks": checks,
         "categories": categories,
         "word_count": word_count,
