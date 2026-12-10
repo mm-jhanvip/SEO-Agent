@@ -418,6 +418,39 @@ class RuntimeTests(unittest.TestCase):
             any("Case Study SEO Review Workspace" in str(item.value) for item in app.title)
         )
 
+    def test_score_categories_link_to_matching_sections(self):
+        from app.ui import SEO_CATEGORIES
+
+        result = {
+            "document": {"filename": "sample.md"},
+            "analysis": {},
+            "baseline": {
+                "score": 0,
+                "checks": [],
+                "categories": {
+                    category: {"score": 0, "passed": 0, "total": 1}
+                    for category in SEO_CATEGORIES
+                },
+            },
+            "enhancement": {"score": 0},
+            "warnings": [],
+            "llm_calls": 0,
+        }
+        with patch("app.ui.seo_workflow.invoke", return_value=result):
+            app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run(timeout=30)
+            app.file_uploader[0].upload(
+                "sample.md", b"# Sample case study\n\nExample content.", "text/markdown"
+            ).run(timeout=30)
+            app.button[0].click().run(timeout=30)
+
+        self.assertFalse(app.exception, app.exception)
+        rendered = "\n".join(str(element.value) for element in app.markdown)
+        self.assertIn("[**Overall ↓**](#seo-checklist)", rendered)
+        for category in SEO_CATEGORIES:
+            anchor = f"seo-{category.lower()}"
+            self.assertIn(f"[**{category} ↓**](#{anchor})", rendered)
+            self.assertIn(f'<div id="{anchor}"></div>', rendered)
+
     def test_geo_queries_and_answer_snippets_are_exported(self):
         from app.ui import _markdown_report
 

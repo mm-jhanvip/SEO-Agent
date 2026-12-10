@@ -10,6 +10,12 @@ import streamlit as st
 from app.graph.workflow import seo_workflow
 from app.services.parser import SUPPORTED_EXTENSIONS
 
+SEO_CATEGORIES = ("Content", "Metadata", "Structure", "Readability", "Links")
+
+
+def _render_anchor(anchor: str) -> None:
+    st.markdown(f'<div id="{anchor}"></div>', unsafe_allow_html=True)
+
 
 def _markdown_report(result: dict[str, Any]) -> str:
     document = result.get("document", {})
@@ -215,8 +221,31 @@ def _render_geo_section(result: dict[str, Any]) -> None:
 
 
 def _render_checklist(checks: list[dict[str, Any]]) -> None:
+    _render_anchor("seo-checklist")
     st.subheader("Actionable checklist · What → Where → How")
-    for item in checks:
+    remaining = list(checks)
+    for category in SEO_CATEGORIES:
+        category_checks = [
+            item for item in remaining if item.get("category") == category
+        ]
+        _render_anchor(f"seo-{category.lower()}")
+        st.markdown(f"### {category}")
+        if not category_checks:
+            st.caption("No checklist items in this category.")
+            continue
+        for item in category_checks:
+            remaining.remove(item)
+            badge = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL"}.get(
+                item.get("status", ""), "ℹ️ REVIEW"
+            )
+            with st.container(border=True):
+                st.markdown(f"**{badge} · {item['item']}**")
+                st.caption(f"Where: {item['location']} · Category: {item['category']}")
+                st.markdown("**What was found:**")
+                st.code(item["current"], language="text")
+                st.markdown(f"**How to improve:** {item['action']}")
+                st.code(item["replacement"], language="text")
+    for item in remaining:
         badge = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL"}.get(
             item.get("status", ""), "ℹ️ REVIEW"
         )
@@ -328,10 +357,17 @@ def _render_result(result: dict[str, Any]) -> None:
     score = enhancement.get("score", round(baseline.get("score", 0) * 100 / 60))
     st.subheader("SEO score and category breakdown")
     columns = st.columns(6)
-    columns[0].metric("Overall", f"{score}/100")
-    for column, category in zip(columns[1:], ("Content", "Metadata", "Structure", "Readability", "Links")):
+    columns[0].markdown("[**Overall ↓**](#seo-checklist)")
+    columns[0].markdown(f"## {score}/100")
+    for column, category in zip(columns[1:], SEO_CATEGORIES):
         detail = baseline.get("categories", {}).get(category, {})
-        column.metric(category, f"{detail.get('score', 0)}/100", f"{detail.get('passed', 0)}/{detail.get('total', 0)} checks")
+        column.markdown(
+            f"[**{category} ↓**](#seo-{category.lower()})"
+        )
+        column.markdown(f"## {detail.get('score', 0)}/100")
+        column.caption(
+            f"{detail.get('passed', 0)}/{detail.get('total', 0)} checks"
+        )
     st.progress(max(0, min(100, int(score))))
     st.caption(
         f"Deterministic baseline: {baseline.get('score', 0)}/60 · "
