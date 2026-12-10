@@ -12,7 +12,6 @@ from streamlit.testing.v1 import AppTest
 
 from app.graph.workflow import seo_workflow
 from app.schemas import Analysis, Enhancement, Rewrite
-from app.services.docx_export import build_optimized_docx
 from app.services.scorer import check_seo, fallback_seo_elements
 from app.services.seo_free import (
     extract_title_terms,
@@ -408,9 +407,24 @@ class RuntimeTests(unittest.TestCase):
 
     def test_docx_parser_counts_paragraphs_and_table_content(self):
         from app.services.parser import parse_document
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
 
         source = Document()
         source.add_paragraph("Paragraph addition has eight words in this sentence.")
+        paragraph = source.add_paragraph()
+        relationship_id = source.part.relate_to(
+            "https://example.com/case-study", RT.HYPERLINK, is_external=True
+        )
+        hyperlink = OxmlElement("w:hyperlink")
+        hyperlink.set(qn("r:id"), relationship_id)
+        run = OxmlElement("w:r")
+        text = OxmlElement("w:t")
+        text.text = "Related case study"
+        run.append(text)
+        hyperlink.append(run)
+        paragraph._p.append(hyperlink)
         table = source.add_table(rows=1, cols=1)
         table.cell(0, 0).text = (
             "Table addition has seven useful words for the case study."
@@ -423,6 +437,7 @@ class RuntimeTests(unittest.TestCase):
 
         self.assertIn("Paragraph addition", parsed["text"])
         self.assertIn("Table addition", parsed["text"])
+        self.assertEqual(parsed["links"], ["https://example.com/case-study"])
         self.assertEqual(
             parsed["word_count"], len(re.findall(r"\b[\w'-]+\b", parsed["text"]))
         )
@@ -432,96 +447,6 @@ class RuntimeTests(unittest.TestCase):
                 for item in parsed["headings"]
             )
         )
-
-    def test_optimized_docx_applies_only_fact_safe_exact_rewrites(self):
-        source = Document()
-        source.add_paragraph("Acme reported 15% growth.")
-        table = source.add_table(rows=1, cols=1)
-        table.cell(0, 0).text = "The team generated 12 leads."
-        stream = BytesIO()
-        source.save(stream)
-        result = {
-            "document": {"filename": "acme-case-study.docx"},
-            "analysis": {"locked_facts": ["15%", "12"]},
-            "baseline": {"quality_score": 75, "checks": []},
-            "enhancement": {
-                "meta_title": "Acme B2B growth case study",
-                "rewritten_sections": [
-                    {
-                        "section": "Results",
-                        "location": "Intro",
-                        "before": "Acme reported 15% growth.",
-                        "text": "Acme documented 15% growth during the initiative.",
-                        "why": "Clarifies the result.",
-                    },
-                    {
-                        "section": "Results",
-                        "location": "Table 1",
-                        "before": "The team generated 12 leads.",
-                        "text": "The team improved lead generation.",
-                        "why": "Shorter wording.",
-                    },
-                ],
-            },
-            "recommendation_mode": "Gemini LLM",
-        }
-
-        updated_bytes = build_optimized_docx(stream.getvalue(), result)
-        updated = Document(BytesIO(updated_bytes))
-        paragraph_texts = [paragraph.text for paragraph in updated.paragraphs]
-        table_text = updated.tables[0].cell(0, 0).text
-        all_text = "\n".join(paragraph_texts + [table_text])
-
-        self.assertIn(
-            "Acme documented 15% growth during the initiative.", paragraph_texts
-        )
-        self.assertEqual(table_text, "The team generated 12 leads.")
-        self.assertIn("SEO Recommendations — Review Before Publishing", all_text)
-        self.assertIn("Rewrites to apply manually", all_text)
-        self.assertIn("The replacement did not preserve locked facts: 12", all_text)
-
-    def test_optimized_docx_handles_documents_without_standard_styles(self):
-        source = Document()
-        source.add_paragraph("Source content remains intact.")
-        for style_name in (
-            "Normal",
-            "Heading 1",
-            "Heading 2",
-            "Heading 3",
-            "List Bullet",
-        ):
-            source.styles.element.remove(source.styles[style_name].element)
-        stream = BytesIO()
-        source.save(stream)
-
-        updated_bytes = build_optimized_docx(
-            stream.getvalue(),
-            {
-                "document": {"filename": "minimal.docx"},
-                "analysis": {},
-                "baseline": {"checks": []},
-                "enhancement": {
-                    "outline": ["H1: Suggested title", "H2: Approach"],
-                    "image_alt_text": ["Diagram of the approach"],
-                    "rewritten_sections": [
-                        {
-                            "location": "Introduction",
-                            "before": "Source content remains intact.",
-                            "text": "Updated source content remains intact.",
-                            "why": "Clarifies the introduction.",
-                        }
-                    ],
-                },
-            },
-        )
-        updated = Document(BytesIO(updated_bytes))
-        document_text = "\n".join(paragraph.text for paragraph in updated.paragraphs)
-
-        self.assertIn("SEO Recommendations — Review Before Publishing", document_text)
-        self.assertIn("Before: Source content remains intact.", document_text)
-        self.assertIn("After: Updated source content remains intact.", document_text)
-        self.assertIn("H1: Suggested title", document_text)
-        self.assertIn("- Diagram of the approach", document_text)
 
     def test_long_sentence_suggestion_preserves_source_words_and_metrics(self):
         long_sentence = (

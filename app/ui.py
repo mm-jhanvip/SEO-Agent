@@ -8,7 +8,6 @@ from typing import Any
 import streamlit as st
 
 from app.graph.workflow import seo_workflow
-from app.services.docx_export import build_optimized_docx
 from app.services.parser import SUPPORTED_EXTENSIONS
 
 SEO_CATEGORIES = ("Content", "Metadata", "Structure", "Readability", "Links")
@@ -405,25 +404,6 @@ def _render_result(result: dict[str, Any]) -> None:
         mime="text/markdown",
         type="primary",
     )
-    filename = result.get("document", {}).get("filename", "")
-    source_bytes = result.get("file_bytes")
-    if filename.lower().endswith(".docx"):
-        if source_bytes:
-            docx_bytes = build_optimized_docx(source_bytes, result)
-            docx_stem = re.sub(
-                r"[^A-Za-z0-9._-]+", "-", filename.rsplit(".", 1)[0]
-            ).strip("-") or "case-study"
-            st.download_button(
-                "Download Optimized Word Document (.docx)",
-                data=docx_bytes,
-                file_name=f"{docx_stem}-optimized.docx",
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            )
-        else:
-            st.warning(
-                "The original DOCX bytes are unavailable, so an optimized Word "
-                "document cannot be generated."
-            )
 
 
 def main() -> None:

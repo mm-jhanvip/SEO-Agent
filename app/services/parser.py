@@ -38,6 +38,14 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
         from docx.text.paragraph import Paragraph
 
         document = Document(BytesIO(data))
+        links = list(
+            dict.fromkeys(
+                str(relationship.target_ref).strip()
+                for relationship in document.part.rels.values()
+                if relationship.reltype.endswith("/hyperlink")
+                and str(relationship.target_ref).strip()
+            )
+        )
         paragraphs = []
         for element in document._element.body.iter():
             if not isinstance(element, CT_P):
