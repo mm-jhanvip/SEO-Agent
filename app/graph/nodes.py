@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 from app.prompts import ANALYZE_SYSTEM, ENHANCE_SYSTEM
 from app.schemas import Analysis, Enhancement
+from app.services.assembler import build_optimized_case_study
 from app.services.parser import candidate_facts, parse_document, slice_for_llm
 from app.services.scorer import check_seo, fallback_seo_elements
 from app.services.seo_free import research
@@ -521,16 +522,28 @@ def _filter_safe_rewrites(
 def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
     if not state.get("document"):
         return {"enhancement": {}, "status": "error"}
+    document = state["document"]
+    analysis = state.get("analysis", {})
+    baseline = state.get("baseline", {})
+
     if not state.get("analysis_available", True):
         error = state.get("llm_error", "LLM analysis did not complete.")
+        fallback_enhancement = _fallback_recommendations(
+            document,
+            analysis,
+            baseline,
+            state.get("research", {}),
+            error,
+        )
+        optimized_case_study = build_optimized_case_study(
+            document,
+            analysis,
+            fallback_enhancement,
+            baseline,
+        )
         return {
-            "enhancement": _fallback_recommendations(
-                state["document"],
-                state.get("analysis", {}),
-                state.get("baseline", {}),
-                state.get("research", {}),
-                error,
-            ),
+            "enhancement": fallback_enhancement,
+            "optimized_case_study": optimized_case_study,
             "llm_calls": state.get("llm_calls", 0),
             "recommendation_mode": "Rule-Based Fallback",
         }
@@ -540,8 +553,6 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             "enhancement": {},
             "errors": list(state.get("errors", [])) + ["LLM call limit reached."],
         }
-    document = state["document"]
-    analysis = state.get("analysis", {})
     sitemap_candidates = _sitemap_link_suggestions(analysis, limit=8)
     allowed_sitemap_urls = _load_sitemap_urls()
     payload = {
@@ -566,12 +577,12 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
         fallback = _fallback_recommendations(
             document,
             analysis,
-            state.get("baseline", {}),
+            baseline,
             state.get("research", {}),
             "",
         )
         result = _fill_missing_recommendations(result, fallback)
-        result["score"] = state.get("baseline", {}).get("quality_score", 0)
+        result["score"] = baseline.get("quality_score", 0)
         safe_rewrites, fact_warnings = _filter_safe_rewrites(
             result.get("rewritten_sections", []),
             analysis.get("locked_facts", []),
@@ -585,9 +596,16 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             sitemap_candidates[:5],
         )
         result["token_usage"] = total_usage
+        optimized_case_study = build_optimized_case_study(
+            document,
+            analysis,
+            result,
+            baseline,
+        )
         provider = _setting("LLM_PROVIDER", "gemini").lower()
         return {
             "enhancement": result,
+            "optimized_case_study": optimized_case_study,
             "llm_calls": calls + 1,
             "token_usage": total_usage,
             "recommendation_mode": f"{provider.title()} LLM",
@@ -596,14 +614,22 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
         warning = _llm_failure_message("enhancement", exc)
         logger.warning("%s", warning)
         error = str(exc)
+        fallback_enhancement = _fallback_recommendations(
+            document,
+            analysis,
+            baseline,
+            state.get("research", {}),
+            error,
+        )
+        optimized_case_study = build_optimized_case_study(
+            document,
+            analysis,
+            fallback_enhancement,
+            baseline,
+        )
         return {
-            "enhancement": _fallback_recommendations(
-                document,
-                analysis,
-                state.get("baseline", {}),
-                state.get("research", {}),
-                error,
-            ),
+            "enhancement": fallback_enhancement,
+            "optimized_case_study": optimized_case_study,
             "llm_calls": calls + 1,
             "llm_error": error,
             "recommendation_mode": "Rule-Based Fallback",

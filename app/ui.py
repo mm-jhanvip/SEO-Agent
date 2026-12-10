@@ -11,6 +11,7 @@ from typing import Any
 import streamlit as st
 
 from app.graph.workflow import seo_workflow
+from app.services.assembler import build_optimized_docx_bytes
 from app.services.parser import SUPPORTED_EXTENSIONS
 from app.services.scorer import generate_json_ld
 
@@ -563,12 +564,13 @@ def _render_result(result: dict[str, Any]) -> None:
         f"Tokens: {usage['total_tokens']} ({usage['input_tokens']} in / {usage['output_tokens']} out)"
     )
 
-    tab_checklist, tab_keywords, tab_assets, tab_rewrites = st.tabs(
+    tab_checklist, tab_keywords, tab_assets, tab_rewrites, tab_full_doc = st.tabs(
         [
             "1. Checklist & Score",
             "2. Keywords, GEO & Competitors",
             "3. SEO Assets & JSON-LD",
             "4. Before → After Rewrites",
+            "5. Full Optimized Case Study",
         ]
     )
     with tab_checklist:
@@ -590,6 +592,60 @@ def _render_result(result: dict[str, Any]) -> None:
         _render_rewrites(result)
         _render_readability_review(analysis)
 
+    with tab_full_doc:
+        optimized = result.get("optimized_case_study", {})
+        st.subheader("Publish-Ready Optimized Case Study")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Original Score", f"{optimized.get('before_score', score)}/100")
+        m2.metric(
+            "Optimized Score",
+            f"{optimized.get('after_score', score)}/100",
+            delta=f"{optimized.get('score_delta', 0):+d} pts",
+        )
+        m3.metric("Patched Sections", len(optimized.get("applied_rewrites", [])))
+        m4.metric("Optimized Word Count", optimized.get("word_count", 0))
+
+        unmatched = optimized.get("unmatched_rewrites", [])
+        if unmatched:
+            st.info(
+                f"{len(unmatched)} rewrite suggestion(s) could not be auto-matched verbatim "
+                "and remain available in Tab 4 for manual paste."
+            )
+
+        base_name = re.sub(
+            r"[^A-Za-z0-9._-]+",
+            "-",
+            document.get("filename", "case-study").rsplit(".", 1)[0],
+        )
+        dl_col1, dl_col2 = st.columns(2)
+        with dl_col1:
+            st.download_button(
+                "Download Publish-Ready Case Study (.md)",
+                data=optimized.get("publish_markdown", ""),
+                file_name=f"{base_name}-publish-ready.md",
+                mime="text/markdown",
+                type="primary",
+            )
+        with dl_col2:
+            docx_bytes = build_optimized_docx_bytes(optimized, enhancement)
+            st.download_button(
+                "Download Publish-Ready Case Study (.docx)",
+                data=docx_bytes,
+                file_name=f"{base_name}-publish-ready.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+
+        view_mode = st.radio(
+            "Preview format",
+            ["Rendered Preview", "Raw Publish-Ready Markdown"],
+            horizontal=True,
+        )
+        if view_mode == "Rendered Preview":
+            with st.container(border=True):
+                st.markdown(optimized.get("clean_body_markdown", ""))
+        else:
+            st.code(optimized.get("publish_markdown", ""), language="markdown")
+
     if result.get("warnings"):
         with st.expander("Network and provider warnings"):
             for warning in result["warnings"]:
@@ -602,11 +658,10 @@ def _render_result(result: dict[str, Any]) -> None:
         document.get("filename", "case-study").rsplit(".", 1)[0],
     )
     st.download_button(
-        "Download Optimized Markdown (.md)",
+        "Download Full SEO Audit Report (.md)",
         data=report,
-        file_name=f"{filename}-optimized-seo.md",
+        file_name=f"{filename}-seo-audit.md",
         mime="text/markdown",
-        type="primary",
     )
 
 
