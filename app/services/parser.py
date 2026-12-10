@@ -24,6 +24,7 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
 
     title = ""
     meta_description = ""
+    url_slug = ""
     links: list[str] = []
     headings: list[dict[str, str]] = []
     if extension == ".pdf":
@@ -47,6 +48,14 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
             )
         )
         paragraphs = []
+        metadata_patterns = (
+            (re.compile(r"^(?:meta\s+)?title\s*:\s*(.*)$", re.IGNORECASE), "title"),
+            (
+                re.compile(r"^(?:meta\s+)?description\s*:\s*(.*)$", re.IGNORECASE),
+                "meta_description",
+            ),
+            (re.compile(r"^(?:url\s+)?slug\s*:\s*(.*)$", re.IGNORECASE), "url_slug"),
+        )
         for element in document._element.body.iter():
             if not isinstance(element, CT_P):
                 continue
@@ -54,13 +63,32 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
             value = paragraph.text.strip()
             if not value:
                 continue
+            if re.fullmatch(r"SEO\s+Metadata(?:\s*\([^)]*\))?", value, re.IGNORECASE):
+                continue
+            metadata_match = next(
+                (
+                    (match, field)
+                    for pattern, field in metadata_patterns
+                    if (match := pattern.match(value))
+                ),
+                None,
+            )
+            if metadata_match:
+                match, field = metadata_match
+                if field == "title" and not title:
+                    title = match.group(1).strip()
+                elif field == "meta_description" and not meta_description:
+                    meta_description = match.group(1).strip()
+                elif field == "url_slug" and not url_slug:
+                    url_slug = match.group(1).strip()
+                continue
             paragraphs.append(value)
             style = getattr(paragraph.style, "name", "") or ""
             if style.lower().startswith("heading"):
                 match = re.search(r"(\d+)", style)
                 level = min(int(match.group(1)), 6) if match else 2
                 headings.append({"level": f"h{level}", "text": value})
-        text = "\n".join(paragraphs)
+        text = "\n\n".join(paragraphs)
     elif extension in {".html", ".htm"}:
         soup = BeautifulSoup(_decode(data), "html.parser")
         title = soup.title.get_text(" ", strip=True) if soup.title else ""
@@ -113,6 +141,7 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
         "text": text,
         "title": title,
         "meta_description": meta_description,
+        "url_slug": url_slug,
         "headings": headings,
         "links": links,
         "word_count": len(re.findall(r"\b[\w'-]+\b", text)),

@@ -7,6 +7,7 @@ Build a lightweight, free-tool Python application that ingests uploaded case stu
 - **Parsing & NLP:** `pymupdf` (`fitz`), `python-docx`, `beautifulsoup4`, `textstat`
 - DOCX extraction includes body paragraphs and text inside Word tables, so both contribute to word counts and SEO analysis.
 - DOCX hyperlink targets are extracted for the on-page links check.
+- DOCX files can include plain-text CMS metadata lines (`Title:` or `Meta Title:`, `Meta description:` or `Meta Description:`, and optional `URL Slug:`). These fields are extracted separately from the case-study body and used for metadata checks.
 - **Free SERP / Keywords:** `httpx` (Google Suggest endpoint `https://suggestqueries.google.com/complete/search`), `duckduckgo-search`
 - **Orchestration & Schemas:** `langgraph` (`StateGraph`), `pydantic` v2
 - **LLM Providers:** Local `Ollama` (`qwen2.5:7b` via `langchain-ollama`) or free-tier `Gemini` (`langchain-google-genai`), selected via `.env`

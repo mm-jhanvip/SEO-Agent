@@ -448,6 +448,61 @@ class RuntimeTests(unittest.TestCase):
             )
         )
 
+    def test_docx_parser_reads_plain_text_seo_metadata(self):
+        from app.services.parser import parse_document
+
+        source = Document()
+        source.add_paragraph("SEO Metadata (For CMS Publishing)")
+        source.add_paragraph(
+            "Title: Enterprise Analytics Modernization with Microsoft Fabric"
+        )
+        source.add_paragraph(
+            "Meta description: See how MagnusMinds used Microsoft Fabric and Power BI "
+            "to build a modern Lakehouse for a not-for-profit group. Cut manual work "
+            "and get clear KPIs."
+        )
+        source.add_paragraph(
+            "URL Slug: enterprise-analytics-modernization-microsoft-fabric"
+        )
+        source.add_heading("Case Study Content", level=1)
+        source.add_paragraph("The case study body contains its source-supported details.")
+        stream = BytesIO()
+        source.save(stream)
+
+        parsed = parse_document("case-study.docx", stream.getvalue())
+        metadata_checks = {
+            item["item"]: item["status"]
+            for item in check_seo(parsed)["checks"]
+            if item["item"] in {
+                "Meta title (50-60 characters)",
+                "Meta description (140-160 characters)",
+            }
+        }
+
+        self.assertEqual(
+            parsed["title"],
+            "Enterprise Analytics Modernization with Microsoft Fabric",
+        )
+        self.assertEqual(
+            parsed["meta_description"],
+            "See how MagnusMinds used Microsoft Fabric and Power BI to build a modern "
+            "Lakehouse for a not-for-profit group. Cut manual work and get clear KPIs.",
+        )
+        self.assertEqual(
+            parsed["url_slug"],
+            "enterprise-analytics-modernization-microsoft-fabric",
+        )
+        self.assertNotIn("SEO Metadata", parsed["text"])
+        self.assertNotIn("Meta description:", parsed["text"])
+        self.assertEqual(
+            metadata_checks,
+            {
+                "Meta title (50-60 characters)": "pass",
+                "Meta description (140-160 characters)": "pass",
+            },
+        )
+        self.assertIn("\n\n", parsed["text"])
+
     def test_long_sentence_suggestion_preserves_source_words_and_metrics(self):
         long_sentence = (
             "Acme used the platform to improve reporting, while the team retained "
