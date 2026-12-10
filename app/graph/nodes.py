@@ -156,6 +156,74 @@ def _invoke_schema(schema: type, system_prompt: str, payload: dict[str, Any]):
     return llm.invoke([("system", system_prompt), ("human", compact_payload)])
 
 
+def _normalized_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip().casefold()
+
+
+def _validate_ai_overview_answers(
+    analysis: dict[str, Any], source_text: str
+) -> None:
+    """Keep only answer snippets with relevant queries and verifiable source evidence."""
+    geo = analysis.setdefault("ai_overview_keywords", {})
+    queries = geo.get("ai_overview_queries", [])
+    snippets = geo.get("direct_answer_snippets", [])
+    checks = {
+        _normalized_text(str(item.get("query", ""))): item
+        for item in geo.get("alignment_checks", [])
+        if item.get("query")
+    }
+    normalized_source = _normalized_text(source_text)
+    safe_snippets = []
+    alignment_results = []
+
+    for index, query in enumerate(queries):
+        snippet = str(snippets[index]).strip() if index < len(snippets) else ""
+        check = checks.get(_normalized_text(str(query)), {})
+        evidence = str(check.get("source_evidence", "")).strip()
+        evidence_found = bool(evidence) and _normalized_text(evidence) in normalized_source
+        query_relevant = bool(check.get("query_relevant"))
+        answer_supported = bool(check.get("answer_supported"))
+        word_count = len(snippet.split())
+        issues = []
+        concern = str(check.get("concern", "")).strip()
+        if concern:
+            issues.append(concern)
+        if not check:
+            issues.append("The LLM did not return an alignment check for this query.")
+        if not query_relevant:
+            issues.append("The LLM did not confirm that the query matches the case study.")
+        if not answer_supported:
+            issues.append("The LLM flagged, or did not confirm, support for every answer claim.")
+        if not evidence_found:
+            issues.append("The quoted source evidence could not be verified in the document.")
+        if not 40 <= word_count <= 60:
+            issues.append("The answer is not within the required 40-60 word range.")
+
+        verified = (
+            query_relevant
+            and answer_supported
+            and evidence_found
+            and 40 <= word_count <= 60
+        )
+        alignment_results.append(
+            {
+                "query": str(query),
+                "verified": verified,
+                "query_relevant": query_relevant,
+                "answer_supported": answer_supported,
+                "source_evidence": evidence,
+                "evidence_found": evidence_found,
+                "word_count": word_count,
+                "concern": concern,
+                "issues": issues,
+            }
+        )
+        safe_snippets.append(snippet if verified else "")
+
+    geo["direct_answer_snippets"] = safe_snippets
+    geo["alignment_results"] = alignment_results
+
+
 def _llm_failure_message(stage: str, exc: Exception) -> str:
     return f"LLM {stage} failed: {exc}"
 
@@ -263,6 +331,19 @@ def analyze_node(state: dict[str, Any]) -> dict[str, Any]:
             for item in state.get("baseline", {}).get("checks", [])
             if item["status"] in {"fail", "warn"}
         ],
+        "readability_signals": {
+            "flesch_reading_ease": state.get("baseline", {}).get("readability"),
+            "word_count": document.get("word_count", 0),
+            "checks": [
+                {
+                    "item": item["item"],
+                    "status": item["status"],
+                    "detail": item["current"][:350],
+                }
+                for item in state.get("baseline", {}).get("checks", [])
+                if item["category"] == "Readability"
+            ][:3],
+        },
         "competitors": _competitor_heading_lists(state),
     }
     calls = state.get("llm_calls", 0)
@@ -274,6 +355,7 @@ def analyze_node(state: dict[str, Any]) -> dict[str, Any]:
     try:
         response = _invoke_schema(Analysis, ANALYZE_SYSTEM, payload)
         result = response.model_dump()
+        _validate_ai_overview_answers(result, document.get("text", ""))
         result["locked_facts"] = list(
             dict.fromkeys(facts + [str(value) for value in result.get("locked_facts", []) if value])
         )[:100]

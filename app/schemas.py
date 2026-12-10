@@ -3,10 +3,25 @@
 from pydantic import BaseModel, Field
 
 
+class AIOverviewAlignment(BaseModel):
+    query: str = ""
+    query_relevant: bool = False
+    answer_supported: bool = False
+    source_evidence: str = ""
+    concern: str = ""
+
+
 class AIOverviewKeywords(BaseModel):
     title_core_terms: list[str] = Field(default_factory=list)
     ai_overview_queries: list[str] = Field(default_factory=list)
     direct_answer_snippets: list[str] = Field(default_factory=list)
+    alignment_checks: list[AIOverviewAlignment] = Field(default_factory=list)
+
+
+class ReadabilityReview(BaseModel):
+    summary: str = ""
+    strengths: list[str] = Field(default_factory=list)
+    improvements: list[str] = Field(default_factory=list)
 
 
 class Analysis(BaseModel):
@@ -18,6 +33,7 @@ class Analysis(BaseModel):
     failed_items: list[str] = Field(default_factory=list)
     warned_items: list[str] = Field(default_factory=list)
     ai_overview_keywords: AIOverviewKeywords = Field(default_factory=AIOverviewKeywords)
+    readability_review: ReadabilityReview = Field(default_factory=ReadabilityReview)
 
 
 class FAQ(BaseModel):

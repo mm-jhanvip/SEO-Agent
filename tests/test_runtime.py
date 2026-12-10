@@ -58,6 +58,19 @@ ANALYSIS = Analysis(
             "will apply elsewhere, so teams should review the original context and "
             "validate its methods against their own requirements."
         ],
+        "alignment_checks": [
+            {
+                "query": "How did Acme achieve growth?",
+                "query_relevant": True,
+                "answer_supported": True,
+                "source_evidence": "Acme achieved 15% growth.",
+            }
+        ],
+    },
+    readability_review={
+        "summary": "The provided case-study excerpts are generally clear.",
+        "strengths": ["The outcome is stated directly."],
+        "improvements": ["Break up longer sentences."],
     },
 )
 
@@ -152,15 +165,66 @@ class RuntimeTests(unittest.TestCase):
         )
         self.assertTrue(result["enhancement"]["rewritten_sections"])
         self.assertIn("ai_overview_keywords", result["analysis"])
+        self.assertTrue(
+            result["analysis"]["ai_overview_keywords"]["alignment_results"][0]["verified"]
+        )
+        self.assertIn("readability_review", result["analysis"])
         for call in invoke.call_args_list:
             payload = call.args[2]
             self.assertLessEqual(len(payload["headings"]), 15)
             self.assertLessEqual(len(payload["intro"].split()), 250)
             self.assertLessEqual(len(payload["tail"].split()), 200)
             self.assertLessEqual(len(payload["competitors"]), 3)
+        self.assertIn(
+            "flesch_reading_ease",
+            invoke.call_args_list[0].args[2]["readability_signals"],
+        )
         title_signals = invoke.call_args_list[0].args[2]["title_signals"]
         self.assertLessEqual(len(title_signals["trigger_queries"]), 8)
         self.assertIn("acme", title_signals["core_terms"])
+
+    def test_geo_answer_is_withheld_when_source_evidence_does_not_match(self):
+        from app.graph.nodes import _validate_ai_overview_answers
+
+        analysis = ANALYSIS.model_dump()
+        check = analysis["ai_overview_keywords"]["alignment_checks"][0]
+        check["source_evidence"] = "Acme achieved 150% growth."
+
+        _validate_ai_overview_answers(analysis, SAMPLE_TEXT)
+
+        geo = analysis["ai_overview_keywords"]
+        self.assertEqual(geo["direct_answer_snippets"], [""])
+        self.assertFalse(geo["alignment_results"][0]["verified"])
+        self.assertFalse(geo["alignment_results"][0]["evidence_found"])
+
+    def test_geo_answer_requires_relevance_support_and_word_range(self):
+        from app.graph.nodes import _validate_ai_overview_answers
+
+        for field, value in (
+            ("query_relevant", False),
+            ("answer_supported", False),
+        ):
+            with self.subTest(field=field):
+                analysis = ANALYSIS.model_dump()
+                analysis["ai_overview_keywords"]["alignment_checks"][0][field] = value
+                _validate_ai_overview_answers(analysis, SAMPLE_TEXT)
+                self.assertFalse(
+                    analysis["ai_overview_keywords"]["alignment_results"][0]["verified"]
+                )
+                self.assertEqual(
+                    analysis["ai_overview_keywords"]["direct_answer_snippets"], [""]
+                )
+
+        analysis = ANALYSIS.model_dump()
+        analysis["ai_overview_keywords"]["direct_answer_snippets"] = ["Too short."]
+        _validate_ai_overview_answers(analysis, SAMPLE_TEXT)
+        self.assertFalse(
+            analysis["ai_overview_keywords"]["alignment_results"][0]["verified"]
+        )
+        self.assertIn(
+            "40-60 word range",
+            " ".join(analysis["ai_overview_keywords"]["alignment_results"][0]["issues"]),
+        )
 
     def test_pipeline_withholds_rewrite_that_drops_a_locked_fact(self):
         enhancement = Enhancement(
@@ -601,11 +665,14 @@ class RuntimeTests(unittest.TestCase):
 
     def test_geo_queries_and_answer_snippets_are_exported(self):
         from app.ui import _markdown_report
+        from app.graph.nodes import _validate_ai_overview_answers
 
+        analysis = ANALYSIS.model_dump()
+        _validate_ai_overview_answers(analysis, SAMPLE_TEXT)
         report = _markdown_report(
             {
                 "document": {"filename": "acme.md"},
-                "analysis": ANALYSIS.model_dump(),
+                "analysis": analysis,
                 "research": RESEARCH,
                 "enhancement": {},
                 "baseline": {},
@@ -613,8 +680,10 @@ class RuntimeTests(unittest.TestCase):
         )
 
         self.assertIn("Google AI Overview (GEO) Keywords & Answer Snippets", report)
+        self.assertIn("LLM readability review", report)
         self.assertIn("How did Acme achieve growth?", report)
         self.assertIn("15% growth", report)
+        self.assertIn("Source match:** Verified", report)
 
 
 if __name__ == "__main__":

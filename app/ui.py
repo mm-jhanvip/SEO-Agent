@@ -36,6 +36,18 @@ def _markdown_report(result: dict[str, Any]) -> str:
         values = analysis.get(group, [])
         lines.append(f"- **{group.replace('_', ' ').title()}:** {', '.join(values) or 'None'}")
 
+    readability = analysis.get("readability_review", {})
+    lines.extend(["", "## LLM readability review"])
+    lines.append(
+        "Qualitative review of the supplied excerpts; deterministic readability checks "
+        "remain the score source."
+    )
+    lines.append(readability.get("summary") or "LLM readability review unavailable.")
+    for label, key in (("Strengths", "strengths"), ("Suggested improvements", "improvements")):
+        values = readability.get(key, [])
+        if values:
+            lines.extend(["", f"### {label}", *[f"- {value}" for value in values]])
+
     research = result.get("research", {})
     geo = analysis.get("ai_overview_keywords", {})
     lines.extend(["", "## Google AI Overview (GEO) Keywords & Answer Snippets"])
@@ -54,20 +66,37 @@ def _markdown_report(result: dict[str, Any]) -> str:
     lines.extend(["", "### AI Overview queries and direct answers"])
     queries = geo.get("ai_overview_queries", [])
     snippets = geo.get("direct_answer_snippets", [])
+    alignment_results = geo.get("alignment_results", [])
     if queries or snippets:
         for index, query in enumerate(queries):
             snippet = snippets[index] if index < len(snippets) else ""
+            alignment = (
+                alignment_results[index]
+                if index < len(alignment_results)
+                else {}
+            )
             lines.extend(
                 [
                     f"**Query:** {query}",
-                    "**Direct answer snippet:**",
-                    "```text",
-                    snippet or "No grounded answer snippet was returned for this query.",
-                    "```",
                 ]
             )
-        for snippet in snippets[len(queries):]:
-            lines.extend(["**Direct answer snippet:**", "```text", snippet, "```"])
+            if alignment.get("verified") and snippet:
+                lines.extend(
+                    [
+                        "**Source match:** Verified; the LLM judged the query relevant "
+                        "and the answer supported, and the quoted evidence was found.",
+                        f"- **Source evidence:** {alignment.get('source_evidence', '')}",
+                        "**Direct answer snippet:**",
+                        "```text",
+                        snippet,
+                        "```",
+                    ]
+                )
+            else:
+                reason = "; ".join(alignment.get("issues", [])) or (
+                    "No verified source-alignment result is available."
+                )
+                lines.append(f"**Answer withheld:** {reason}")
     else:
         lines.append(
             "Grounded answer snippets were not generated; review the title-derived "
@@ -170,8 +199,43 @@ def _render_keyword_summary(analysis: dict[str, Any]) -> None:
         st.write(analysis.get("intent") or "Not classified")
 
 
+def _render_readability_review(analysis: dict[str, Any]) -> None:
+    review = analysis.get("readability_review", {})
+    st.subheader("LLM readability review")
+    st.caption(
+        "Qualitative review of the supplied excerpts. The deterministic readability "
+        "checks remain the source of the score."
+    )
+    if not review.get("summary") and not review.get("strengths") and not review.get("improvements"):
+        st.info("LLM readability review is unavailable for this run.")
+        return
+    if review.get("summary"):
+        st.write(review["summary"])
+    strengths = review.get("strengths", [])
+    improvements = review.get("improvements", [])
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**What reads well**")
+        if strengths:
+            for item in strengths:
+                st.write(f"- {item}")
+        else:
+            st.caption("No strengths were returned.")
+    with right:
+        st.markdown("**Suggested improvements**")
+        if improvements:
+            for item in improvements:
+                st.write(f"- {item}")
+        else:
+            st.caption("No improvements were returned.")
+
+
 def _render_geo_section(result: dict[str, Any]) -> None:
     st.subheader("Google AI Overview (GEO) Keywords & Answer Snippets")
+    st.caption(
+        "The LLM checks these suggested questions and answers against the uploaded "
+        "case study; this does not fetch or predict Google's live AI Overview."
+    )
     research = result.get("research", {})
     geo = result.get("analysis", {}).get("ai_overview_keywords", {})
     title_terms = geo.get("title_core_terms") or research.get("title_terms", {}).get(
@@ -199,6 +263,7 @@ def _render_geo_section(result: dict[str, Any]) -> None:
     st.markdown("**Copy-ready AI Overview direct answers**")
     ai_queries = geo.get("ai_overview_queries", [])
     snippets = geo.get("direct_answer_snippets", [])
+    alignment_results = geo.get("alignment_results", [])
     if not ai_queries and not snippets:
         st.info(
             "Grounded answer snippets were not generated. Add source evidence or "
@@ -207,17 +272,26 @@ def _render_geo_section(result: dict[str, Any]) -> None:
         return
     for index, query in enumerate(ai_queries):
         snippet = snippets[index] if index < len(snippets) else ""
+        alignment = (
+            alignment_results[index]
+            if index < len(alignment_results)
+            else {}
+        )
         with st.container(border=True):
             st.markdown(f"**{query}**")
-            if snippet:
+            if alignment.get("verified") and snippet:
+                st.success(
+                    "Source check passed: query relevance, answer support, exact "
+                    "source evidence, and 40-60 word length."
+                )
+                st.caption(f"Source evidence: {alignment.get('source_evidence', '')}")
                 st.code(snippet, language="text")
-                st.caption(f"{len(snippet.split())} words · verify against the source before publishing.")
             else:
-                st.info("No grounded answer snippet was returned for this query.")
-    for snippet in snippets[len(ai_queries):]:
-        with st.container(border=True):
-            st.code(snippet, language="text")
-            st.caption(f"{len(snippet.split())} words · verify against the source before publishing.")
+                issues = alignment.get("issues", [])
+                st.warning(
+                    "Answer withheld: "
+                    + (" ".join(issues) if issues else "No verified source-alignment result.")
+                )
 
 
 def _render_checklist(checks: list[dict[str, Any]]) -> None:
@@ -378,6 +452,7 @@ def _render_result(result: dict[str, Any]) -> None:
     )
 
     _render_keyword_summary(analysis)
+    _render_readability_review(analysis)
     _render_geo_section(result)
     _render_checklist(baseline.get("checks", []))
     _render_seo_elements(enhancement)
