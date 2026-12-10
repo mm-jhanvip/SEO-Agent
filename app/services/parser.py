@@ -8,12 +8,21 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".html", ".htm"}
 
 
 def _decode(data: bytes) -> str:
     return data.decode("utf-8-sig", errors="replace")
+
+
+def candidate_facts(text: str, limit: int = 60) -> list[str]:
+    """Capture exact numeric strings as a conservative first-pass fact lock."""
+    candidates = re.findall(
+        r"(?<![\w])(?:[$€£]\s?\d[\d,]*(?:\.\d+)?%?|\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion))?)(?![\w])",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return list(dict.fromkeys(item.strip() for item in candidates if item.strip()))[:limit]
 
 
 def parse_document(filename: str, data: bytes) -> dict[str, Any]:
@@ -30,11 +39,21 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
     if extension == ".pdf":
         import pymupdf
 
+        pages_text: list[str] = []
+        extracted_links: list[str] = []
         with pymupdf.open(stream=data, filetype="pdf") as document:
-            text = "\n".join(page.get_text("text") for page in document)
+            for page in document:
+                pages_text.append(str(page.get_text("text")))
+                for link in page.get_links():
+                    uri = str(link.get("uri", "")).strip()
+                    if uri:
+                        extracted_links.append(uri)
+        text = "\n".join(pages_text)
+        links = list(dict.fromkeys(extracted_links))
     elif extension == ".docx":
-        from docx import Document
         from io import BytesIO
+
+        from docx import Document
         from docx.oxml.text.paragraph import CT_P
         from docx.text.paragraph import Paragraph
 
@@ -99,11 +118,13 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
             heading = tag.get_text(" ", strip=True)
             if heading:
                 headings.append({"level": tag.name.lower(), "text": heading})
-        links = [
-            str(tag.get("href", "")).strip()
-            for tag in soup.find_all("a", href=True)
-            if str(tag.get("href", "")).strip()
-        ]
+        links = list(
+            dict.fromkeys(
+                str(tag.get("href", "")).strip()
+                for tag in soup.find_all("a", href=True)
+                if str(tag.get("href", "")).strip()
+            )
+        )
         for element in soup(["script", "style", "noscript", "svg"]):
             element.decompose()
         text = soup.get_text("\n", strip=True)
@@ -116,7 +137,7 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
                     headings.append(
                         {"level": f"h{len(match.group(1))}", "text": match.group(2)}
                     )
-            links = re.findall(r"\[[^\]]+\]\(([^)]+)\)", raw)
+            links = list(dict.fromkeys(re.findall(r"\[[^\]]+\]\(([^)]+)\)", raw)))
             text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", raw)
             text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
             text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
@@ -129,11 +150,15 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
     if not headings:
         for line in text.splitlines():
             candidate = line.strip()
-            if candidate and len(candidate) <= 180 and (
-                candidate == candidate.upper() or len(candidate.split()) <= 12
+            if (
+                candidate
+                and len(candidate) <= 90
+                and len(candidate.split()) <= 10
+                and not candidate.endswith((".", "!", "?", ",", ";", ":"))
+                and not re.match(r"^[-*•\d]+[.)]\s", candidate)
             ):
                 headings.append({"level": "h2", "text": candidate})
-            if len(headings) >= 30:
+            if len(headings) >= 20:
                 break
 
     return {
@@ -148,25 +173,43 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
     }
 
 
+def _middle_metric_excerpts(words: list[str], limit: int = 5) -> list[str]:
+    """Extract compact middle-section sentences containing quantified outcomes."""
+    if len(words) <= 450:
+        return []
+    middle_text = " ".join(words[250:-200])
+    excerpts: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", middle_text):
+        cleaned = sentence.strip()
+        if not cleaned or not candidate_facts(cleaned, limit=1):
+            continue
+        snippet = " ".join(cleaned.split()[:32])
+        excerpts.append(snippet)
+        if len(excerpts) >= limit:
+            break
+    return excerpts
+
+
 def slice_for_llm(
     document: dict[str, Any], locked_facts: list[str] | None = None
 ) -> dict[str, Any]:
-    """Return only the permitted compact content slices."""
+    """Return bounded, non-overlapping content slices plus middle metric context."""
     words = document.get("text", "").split()
     headings = document.get("headings", [])
+    if len(words) <= 250:
+        intro = " ".join(words)
+        tail = ""
+    elif len(words) <= 450:
+        intro = " ".join(words[:250])
+        tail = " ".join(words[250:])
+    else:
+        intro = " ".join(words[:250])
+        tail = " ".join(words[-200:])
+
     return {
         "headings": headings[:15],
-        "intro": " ".join(words[:250]),
-        "tail": " ".join(words[-200:]),
+        "intro": intro,
+        "tail": tail,
+        "metric_excerpts": _middle_metric_excerpts(words),
         "locked_facts": (locked_facts or [])[:60],
     }
-
-
-def candidate_facts(text: str, limit: int = 60) -> list[str]:
-    """Capture exact numeric strings as a conservative first-pass fact lock."""
-    candidates = re.findall(
-        r"(?<![\w])(?:[$€£]\s?\d[\d,]*(?:\.\d+)?%?|\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion))?)(?![\w])",
-        text,
-        flags=re.IGNORECASE,
-    )
-    return list(dict.fromkeys(item.strip() for item in candidates if item.strip()))[:limit]

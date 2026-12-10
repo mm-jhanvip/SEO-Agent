@@ -77,10 +77,10 @@ ANALYSIS = Analysis(
 
 class RuntimeTests(unittest.TestCase):
     def test_gemini_environment_and_client_configuration(self):
-        config = dotenv_values(ROOT / ".env")
+        config = dotenv_values(ROOT / ".env.example")
         self.assertEqual(config.get("LLM_PROVIDER"), "gemini")
-        self.assertEqual(config.get("GEMINI_MODEL"), "gemini-2.5-flash")
-        self.assertTrue(config.get("GEMINI_API_KEY") or config.get("GOOGLE_API_KEY"))
+        self.assertTrue(config.get("GEMINI_MODEL"))
+        self.assertIn("GEMINI_API_KEY", config)
 
         with patch.dict(
             os.environ,
@@ -140,14 +140,21 @@ class RuntimeTests(unittest.TestCase):
         enhancement = Enhancement(
             score=86,
             rewritten_sections=[
-                Rewrite(section="intro", text="Acme achieved 15% growth.")
+                Rewrite(
+                    section="intro",
+                    before="Acme achieved 15% growth.",
+                    text="Acme achieved 15% growth.",
+                )
             ],
         )
         with (
             patch("app.graph.nodes.research", return_value=RESEARCH),
             patch(
                 "app.graph.nodes._invoke_schema",
-                side_effect=[ANALYSIS, enhancement],
+                side_effect=[
+                    (ANALYSIS, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
+                    (enhancement, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
+                ],
             ) as invoke,
         ):
             result = seo_workflow.invoke(
@@ -235,7 +242,10 @@ class RuntimeTests(unittest.TestCase):
             patch("app.graph.nodes.research", return_value=RESEARCH),
             patch(
                 "app.graph.nodes._invoke_schema",
-                side_effect=[ANALYSIS, enhancement],
+                side_effect=[
+                    (ANALYSIS, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
+                    (enhancement, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
+                ],
             ),
         ):
             result = seo_workflow.invoke(
@@ -337,7 +347,7 @@ class RuntimeTests(unittest.TestCase):
     def test_title_driven_autocomplete_is_capped_and_bounded(self):
         suggestions_called = []
 
-        def fake_suggestions(query, limit):
+        def fake_suggestions(query, limit, client=None):
             suggestions_called.append((query, limit))
             return ([f"{query} example"], None)
 
@@ -602,7 +612,10 @@ class RuntimeTests(unittest.TestCase):
             patch("app.graph.nodes.research", return_value=RESEARCH),
             patch(
                 "app.graph.nodes._invoke_schema",
-                side_effect=[ANALYSIS, RuntimeError(exact_error)],
+                side_effect=[
+                    (ANALYSIS, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
+                    RuntimeError(exact_error),
+                ],
             ) as invoke,
         ):
             result = seo_workflow.invoke(

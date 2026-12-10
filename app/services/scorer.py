@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from pathlib import Path
@@ -107,6 +108,59 @@ def fallback_seo_elements(
     }
 
 
+def generate_json_ld(
+    document: dict[str, Any], enhancement: dict[str, Any]
+) -> str:
+    """Build copy-pasteable Article + FAQPage JSON-LD structured data with zero LLM tokens."""
+    headline = (
+        enhancement.get("h1_suggestion")
+        or enhancement.get("meta_title")
+        or _source_title(document)
+    )
+    description = (
+        enhancement.get("meta_description")
+        or document.get("meta_description")
+        or ""
+    )
+    graph: list[dict[str, Any]] = [
+        {
+            "@type": "Article",
+            "headline": headline[:110],
+            "description": description,
+            "wordCount": document.get("word_count", 0),
+            "articleSection": "Case Study",
+        }
+    ]
+    faqs = [
+        faq
+        for faq in enhancement.get("faqs", [])
+        if faq.get("question") and faq.get("answer")
+    ]
+    if faqs:
+        graph.append(
+            {
+                "@type": "FAQPage",
+                "mainEntity": [
+                    {
+                        "@type": "Question",
+                        "name": str(faq["question"]).strip(),
+                        "acceptedAnswer": {
+                            "@type": "Answer",
+                            "text": str(faq["answer"]).strip(),
+                        },
+                    }
+                    for faq in faqs
+                ],
+            }
+        )
+    payload = {"@context": "https://schema.org", "@graph": graph}
+    return (
+        '<script type="application/ld+json">\n'
+        f"{json.dumps(payload, indent=2, ensure_ascii=False)}\n"
+        "</script>"
+    )
+
+
 def _sentences(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
 
@@ -189,8 +243,10 @@ def check_seo(
         if len(paragraph.split()) > 120
     ]
     locked_facts = locked_facts or []
-    readability = textstat.flesch_reading_ease(text) if word_count >= 30 else None
-    readability_good = readability is not None and readability >= 60 and not sentence_items
+    detected_facts = list(dict.fromkeys(candidate_facts(text) + locked_facts))
+    flesch_reading_ease = getattr(textstat, "flesch_reading_ease")
+    readability = flesch_reading_ease(text) if word_count >= 30 else None
+    readability_good = readability is not None and readability >= 50 and not sentence_items
     paragraph_good = len(paragraphs) >= 3 and not long_paragraphs
 
     def check(
@@ -225,6 +281,28 @@ def check_seo(
         f"Document contains {word_count} words.",
         "Keep the body length." if word_count >= 300 else "Expand the case study with source-supported detail.",
         "No replacement required." if word_count >= 300 else content_replacement,
+    )
+    proof_count = len(detected_facts)
+    proof_check = check(
+        "Quantified outcomes & proof metrics (2+ figures)",
+        "Content",
+        "pass" if proof_count >= 2 else "warn",
+        "Results / Body",
+        (
+            f"Detected {proof_count} numeric metrics ({', '.join(detected_facts[:5])})."
+            if proof_count
+            else "No quantified metrics, percentages, or benchmarks detected."
+        ),
+        (
+            "Keep concrete metrics visible in headings and results."
+            if proof_count >= 2
+            else "Highlight verified metrics (e.g., % gain, hours saved, latency drop) from the project."
+        ),
+        (
+            "No replacement required."
+            if proof_count >= 2
+            else "## Key Results\n- **[Verified Metric 1]:** Before vs. after impact\n- **[Verified Metric 2]:** Time or cost saved"
+        ),
     )
     h1_current = "; ".join(item.get("text", "") for item in h1_items) or "No H1 element found."
     h1_check = check(
@@ -300,7 +378,6 @@ def check_seo(
             if hierarchy_issue_index
             else heading_items[0]
         )
-        level = int(item["level"][1:])
         target_level = (
             1
             if hierarchy_issue_index is None
@@ -336,7 +413,7 @@ def check_seo(
     if readability is None:
         readability_current = "Not enough text to calculate a reliable Flesch score."
     else:
-        readability_current = f"Flesch reading ease: {readability:.1f} (target: 60+)."
+        readability_current = f"Flesch reading ease: {readability:.1f} (B2B target: 50+)."
     rewrite_examples = []
     for sentence_index, sentence in sentence_items[:3] if allow_text_rewrites else []:
         replacement = _split_long_sentence(sentence, locked_facts)
@@ -346,7 +423,7 @@ def check_seo(
             {
                 "location": f"Body sentence #{sentence_index}",
                 "before": sentence,
-                "after": replacement or "Split this sentence at a clause boundary; retain every named fact and figure.",
+                "after": replacement,
             }
         )
     readability_current += " " + "; ".join(
@@ -363,7 +440,7 @@ def check_seo(
         else "Shorten sentences to 25 words or fewer while keeping all names, metrics, and outcomes unchanged."
     )
     readability_check = check(
-        "Readable copy (Flesch 60+; sentences <=25 words)",
+        "Readable copy (Flesch 50+; sentences <=25 words)",
         "Readability",
         readability_status,
         rewrite_examples[0]["location"]
@@ -413,6 +490,7 @@ def check_seo(
 
     checks = [
         content_check,
+        proof_check,
         h1_check,
         title_check,
         description_check,
@@ -432,7 +510,9 @@ def check_seo(
             "total": len(category_checks),
         }
 
-    content_score = min(100.0, word_count * 100.0 / 500)
+    length_score = min(100.0, word_count * 100.0 / 500)
+    proof_score = min(100.0, proof_count * 50.0)
+    content_score = length_score * 0.7 + proof_score * 0.3
     title_score = _range_score(len(title), 50, 60) if title else 0.0
     description_score = _range_score(len(description), 140, 160) if description else 0.0
     metadata_score = (title_score + description_score) / 2
@@ -442,7 +522,7 @@ def check_seo(
         + (100.0 if hierarchy_valid else 0.0) * 0.3
     )
     flesch_score = (
-        max(0.0, min(100.0, readability * 100.0 / 60))
+        max(0.0, min(100.0, readability * 100.0 / 50))
         if readability is not None
         else 0.0
     )

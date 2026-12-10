@@ -14,7 +14,10 @@ from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
-USER_AGENT = "SEOAgent/1.0 (public case-study heading research)"
+USER_AGENT = (
+    "Mozilla/5.0 (compatible; SEOAgent/1.0; +https://github.com/seo-agent)"
+)
+SKIPPED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".xml"}
 TITLE_STOPWORDS = {
     "a", "an", "and", "case", "for", "from", "how", "in", "of", "on", "study",
     "the", "to", "using", "with", "by", "successful", "success", "story",
@@ -118,16 +121,20 @@ def title_trigger_queries(title: str, filename: str = "") -> list[str]:
     return list(dict.fromkeys(re.sub(r"\s+", " ", query).strip() for query in queries))[:8]
 
 
-def google_suggestions(query: str, limit: int = 10) -> tuple[list[str], str | None]:
+def google_suggestions(
+    query: str, limit: int = 10, client: httpx.Client | None = None
+) -> tuple[list[str], str | None]:
     if not query.strip():
         return [], None
     try:
-        response = httpx.get(
-            SUGGEST_URL,
-            params={"client": "firefox", "q": query, "hl": "en"},
-            timeout=5.0,
-            headers={"User-Agent": USER_AGENT},
-        )
+        requester = client.get if client is not None else httpx.get
+        kwargs: dict[str, Any] = {
+            "params": {"client": "firefox", "q": query, "hl": "en"},
+        }
+        if client is None:
+            kwargs["timeout"] = 5.0
+            kwargs["headers"] = {"User-Agent": USER_AGENT}
+        response = requester(SUGGEST_URL, **kwargs)
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, list) or len(payload) < 2:
@@ -140,26 +147,41 @@ def google_suggestions(query: str, limit: int = 10) -> tuple[list[str], str | No
         return [], warning
 
 
-def _competitor_headings(url: str) -> dict[str, Any] | None:
+def _competitor_headings(
+    url: str, client: httpx.Client | None = None
+) -> dict[str, Any] | None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return None
-    response = httpx.get(
-        url,
-        timeout=8.0,
-        follow_redirects=True,
-        headers={"User-Agent": USER_AGENT},
-    )
+    if Path(parsed.path.lower()).suffix in SKIPPED_EXTENSIONS:
+        return None
+    if client is not None:
+        response = client.get(url, timeout=8.0)
+    else:
+        response = httpx.get(
+            url,
+            timeout=8.0,
+            follow_redirects=True,
+            headers={"User-Agent": USER_AGENT},
+        )
     response.raise_for_status()
+    content_type = response.headers.get("content-type", "").lower()
+    if content_type and "html" not in content_type:
+        return None
+
     soup = BeautifulSoup(response.text, "html.parser")
-    headings = []
-    for level in ("h1", "h2", "h3"):
-        for element in soup.find_all(level):
-            value = element.get_text(" ", strip=True)
-            if value:
-                headings.append({"level": level, "text": value[:200]})
-            if len(headings) >= 15:
-                break
+    for boilerplate in soup(["nav", "header", "footer", "aside", "script", "style"]):
+        boilerplate.decompose()
+
+    headings: list[dict[str, str]] = []
+    for element in soup.find_all(["h1", "h2", "h3"]):
+        value = element.get_text(" ", strip=True)
+        if value and len(value) >= 3:
+            headings.append({"level": element.name.lower(), "text": value[:200]})
+        if len(headings) >= 15:
+            break
+    if not headings:
+        return None
     return {"url": url, "headings": headings}
 
 
@@ -178,52 +200,66 @@ def research(
         "competitors": [],
         "warnings": [],
     }
-    if trigger_queries:
-        with ThreadPoolExecutor(max_workers=min(8, len(trigger_queries))) as pool:
-            suggestion_results = list(
-                pool.map(
-                    lambda trigger: google_suggestions(trigger, limit=5),
-                    trigger_queries,
+    with httpx.Client(
+        timeout=5.0,
+        follow_redirects=True,
+        headers={"User-Agent": USER_AGENT},
+    ) as client:
+        if trigger_queries:
+            with ThreadPoolExecutor(max_workers=min(8, len(trigger_queries))) as pool:
+                suggestion_results = list(
+                    pool.map(
+                        lambda trigger: google_suggestions(
+                            trigger, limit=5, client=client
+                        ),
+                        trigger_queries,
+                    )
                 )
-            )
-        for suggestions, error in suggestion_results:
-            result["autocomplete_suggestions"].extend(suggestions)
-            if error:
-                result["warnings"].append(error)
-        result["autocomplete_suggestions"] = list(
-            dict.fromkeys(result["autocomplete_suggestions"])
-        )[:20]
-        result["suggestions"] = result["autocomplete_suggestions"]
-    try:
-        from duckduckgo_search import DDGS
+            for suggestions, error in suggestion_results:
+                result["autocomplete_suggestions"].extend(suggestions)
+                if error:
+                    result["warnings"].append(error)
+            result["autocomplete_suggestions"] = list(
+                dict.fromkeys(result["autocomplete_suggestions"])
+            )[:20]
+            result["suggestions"] = result["autocomplete_suggestions"]
 
-        search_results = DDGS().text(terms["core_topic"] or query, max_results=max_competitors)
-        for item in search_results or []:
-            url = str(item.get("href") or item.get("url") or "")
-            if not url:
-                continue
-            try:
-                competitor = _competitor_headings(url)
-                if competitor:
-                    result["competitors"].append(competitor)
-            except httpx.HTTPError as exc:
-                warning = _request_failure(url, exc, "Competitor page")
-                logger.warning("%s", warning)
-                result["warnings"].append(warning)
-            except Exception:
-                warning = f"Competitor page at {_host(url)} could not be processed; skipped."
-                logger.warning("%s", warning)
-                result["warnings"].append(warning)
-            if len(result["competitors"]) >= max_competitors:
-                break
-    except Exception as exc:
-        warning = (
-            "DuckDuckGo research timed out; keyword and on-page analysis will continue."
-            if isinstance(exc, TimeoutError)
-            else f"DuckDuckGo research unavailable ({type(exc).__name__}); "
-            "keyword and on-page analysis will continue."
-        )
-        logger.warning("%s", warning)
-        result["warnings"].append(warning)
+        try:
+            from duckduckgo_search import DDGS
+
+            search_results = DDGS().text(
+                terms["core_topic"] or query,
+                max_results=max_competitors + 3,
+            )
+            for item in search_results or []:
+                url = str(item.get("href") or item.get("url") or "")
+                if not url:
+                    continue
+                try:
+                    competitor = _competitor_headings(url, client=client)
+                    if competitor:
+                        result["competitors"].append(competitor)
+                except httpx.HTTPError as exc:
+                    warning = _request_failure(url, exc, "Competitor page")
+                    logger.warning("%s", warning)
+                    result["warnings"].append(warning)
+                except Exception:
+                    warning = (
+                        f"Competitor page at {_host(url)} could not be processed; skipped."
+                    )
+                    logger.warning("%s", warning)
+                    result["warnings"].append(warning)
+                if len(result["competitors"]) >= max_competitors:
+                    break
+        except Exception as exc:
+            warning = (
+                "DuckDuckGo research timed out; keyword and on-page analysis will continue."
+                if isinstance(exc, TimeoutError)
+                else f"DuckDuckGo research unavailable ({type(exc).__name__}); "
+                "keyword and on-page analysis will continue."
+            )
+            logger.warning("%s", warning)
+            result["warnings"].append(warning)
+
     result["warnings"] = list(dict.fromkeys(result["warnings"]))
     return result

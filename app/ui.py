@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import difflib
+import hashlib
+import html
 import re
 from typing import Any
 
@@ -9,6 +12,7 @@ import streamlit as st
 
 from app.graph.workflow import seo_workflow
 from app.services.parser import SUPPORTED_EXTENSIONS
+from app.services.scorer import generate_json_ld
 
 SEO_CATEGORIES = ("Content", "Metadata", "Structure", "Readability", "Links")
 
@@ -17,11 +21,70 @@ def _render_anchor(anchor: str) -> None:
     st.markdown(f'<div id="{anchor}"></div>', unsafe_allow_html=True)
 
 
+def _file_cache_key(filename: str, file_bytes: bytes) -> str:
+    digest = hashlib.sha256(file_bytes).hexdigest()[:16]
+    return f"{filename}:{digest}"
+
+
+def _token_usage_summary(result: dict[str, Any]) -> dict[str, int]:
+    usage = result.get("token_usage") or result.get("enhancement", {}).get("token_usage") or {}
+    if not isinstance(usage, dict):
+        return {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    input_tokens = int(usage.get("input_tokens", 0) or 0)
+    output_tokens = int(usage.get("output_tokens", 0) or 0)
+    total_tokens = int(usage.get("total_tokens", input_tokens + output_tokens) or 0)
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
+def _inline_diff_html(before: str, after: str) -> str:
+    before_tokens = re.findall(r"\S+|\s+", before)
+    after_tokens = re.findall(r"\S+|\s+", after)
+    matcher = difflib.SequenceMatcher(None, before_tokens, after_tokens)
+    parts: list[str] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        old_chunk = html.escape("".join(before_tokens[i1:i2]))
+        new_chunk = html.escape("".join(after_tokens[j1:j2]))
+        if tag == "equal":
+            parts.append(old_chunk)
+        elif tag == "delete":
+            parts.append(
+                '<span style="background-color:#fee2e2;color:#991b1b;'
+                'text-decoration:line-through;padding:1px 3px;border-radius:3px;">'
+                f"{old_chunk}</span>"
+            )
+        elif tag == "insert":
+            parts.append(
+                '<span style="background-color:#dcfce7;color:#166534;'
+                'font-weight:600;padding:1px 3px;border-radius:3px;">'
+                f"{new_chunk}</span>"
+            )
+        elif tag == "replace":
+            parts.append(
+                '<span style="background-color:#fee2e2;color:#991b1b;'
+                'text-decoration:line-through;padding:1px 3px;border-radius:3px;">'
+                f"{old_chunk}</span>"
+                '<span style="background-color:#dcfce7;color:#166534;'
+                'font-weight:600;padding:1px 3px;border-radius:3px;">'
+                f"{new_chunk}</span>"
+            )
+    body = "".join(parts).replace("\n", "<br>")
+    return (
+        '<div style="padding:10px 12px;border:1px solid rgba(128,128,128,0.25);'
+        'border-radius:6px;font-size:0.92rem;line-height:1.6;margin-bottom:8px;">'
+        f"{body}</div>"
+    )
+
+
 def _markdown_report(result: dict[str, Any]) -> str:
     document = result.get("document", {})
     analysis = result.get("analysis", {})
     baseline = result.get("baseline", {})
     enhancement = result.get("enhancement", {})
+    usage = _token_usage_summary(result)
     lines = [
         f"# Optimized case study: {document.get('filename', 'Case study')}",
         "",
@@ -29,6 +92,7 @@ def _markdown_report(result: dict[str, Any]) -> str:
         f"- **Recommendation mode:** {result.get('recommendation_mode', 'Rule-Based Fallback')}",
         f"- **Search intent:** {analysis.get('intent') or 'Not classified'}",
         f"- **Word count:** {document.get('word_count', 0)}",
+        f"- **Token usage:** {usage['total_tokens']} total ({usage['input_tokens']} in / {usage['output_tokens']} out)",
         "",
         "## Keywords",
     ]
@@ -75,11 +139,7 @@ def _markdown_report(result: dict[str, Any]) -> str:
                 if index < len(alignment_results)
                 else {}
             )
-            lines.extend(
-                [
-                    f"**Query:** {query}",
-                ]
-            )
+            lines.extend([f"**Query:** {query}"])
             if alignment.get("verified") and snippet:
                 lines.extend(
                     [
@@ -144,6 +204,17 @@ def _markdown_report(result: dict[str, Any]) -> str:
         lines.extend(["", f"### {label}"])
         lines.extend(f"- {value}" for value in enhancement.get(key, []))
 
+    json_ld_block = generate_json_ld(document, enhancement)
+    lines.extend(
+        [
+            "",
+            "### JSON-LD Structured Data",
+            "```html",
+            json_ld_block,
+            "```",
+        ]
+    )
+
     lines.extend(["", "## Before -> After"])
     for rewrite in enhancement.get("rewritten_sections", []):
         lines.extend(
@@ -197,6 +268,26 @@ def _render_keyword_summary(analysis: dict[str, Any]) -> None:
     with columns[3]:
         st.markdown("**Search intent**")
         st.write(analysis.get("intent") or "Not classified")
+
+
+def _render_competitor_outlines(research: dict[str, Any]) -> None:
+    competitors = research.get("competitors", [])
+    st.subheader("Competitor heading benchmarks")
+    if not competitors:
+        st.info("No live competitor headings were fetched for this run.")
+        return
+    for index, comp in enumerate(competitors, start=1):
+        url = comp.get("url", f"Competitor #{index}")
+        headings = comp.get("headings", [])
+        with st.expander(f"Competitor #{index}: {url} ({len(headings)} headings)"):
+            if headings:
+                outline_text = "\n".join(
+                    f"{item.get('level', 'h2').upper()}: {item.get('text', '')}"
+                    for item in headings
+                )
+                st.code(outline_text, language="text")
+            else:
+                st.caption("No H1-H3 headings extracted.")
 
 
 def _render_readability_review(analysis: dict[str, Any]) -> None:
@@ -332,7 +423,7 @@ def _render_checklist(checks: list[dict[str, Any]]) -> None:
             st.code(item["replacement"], language="text")
 
 
-def _render_seo_elements(enhancement: dict[str, Any]) -> None:
+def _render_seo_elements(document: dict[str, Any], enhancement: dict[str, Any]) -> None:
     st.subheader("Ready-to-use SEO elements")
     left, right = st.columns(2)
     with left:
@@ -347,11 +438,20 @@ def _render_seo_elements(enhancement: dict[str, Any]) -> None:
         st.markdown("**H1 suggestion**")
         st.code(enhancement.get("h1_suggestion") or "Add one descriptive H1.", language="text")
         st.markdown("**CTA**")
-        st.code(enhancement.get("cta") or "Discuss how this approach could support your team's goals.", language="text")
+        st.code(
+            enhancement.get("cta")
+            or "Discuss how this approach could support your team's goals.",
+            language="text",
+        )
     with right:
         st.markdown("**H1-H3 outline**")
         outline = enhancement.get("outline", [])
-        st.code("\n".join(outline) if outline else "H1: Case study\nH2: Challenge\nH2: Approach\nH2: Results", language="text")
+        st.code(
+            "\n".join(outline)
+            if outline
+            else "H1: Case study\nH2: Challenge\nH2: Approach\nH2: Results",
+            language="text",
+        )
         st.markdown("**FAQs**")
         faqs = enhancement.get("faqs", [])
         if faqs:
@@ -367,7 +467,14 @@ def _render_seo_elements(enhancement: dict[str, Any]) -> None:
     ):
         values = enhancement.get(key, [])
         st.markdown(f"**{label}**")
-        st.code("\n".join(values) if values else "No verified suggestions from the available source.", language="text")
+        st.code(
+            "\n".join(values) if values else "No verified suggestions from the available source.",
+            language="text",
+        )
+
+    st.markdown("**JSON-LD Structured Data (Article + FAQPage)**")
+    st.caption("Copy and paste into your page `<head>` for rich snippet eligibility.")
+    st.code(generate_json_ld(document, enhancement), language="html")
 
 
 def _render_rewrites(result: dict[str, Any]) -> None:
@@ -376,18 +483,23 @@ def _render_rewrites(result: dict[str, Any]) -> None:
     enhancement = result.get("enhancement", {})
     rewrites = enhancement.get("rewritten_sections", [])
     for rewrite in rewrites:
+        before_text = str(rewrite.get("before", ""))
+        after_text = str(rewrite.get("text", ""))
         with st.container(border=True):
             st.markdown(
                 f"**{rewrite.get('location') or rewrite.get('section', 'Content')}**"
             )
             st.caption(f"Why: {rewrite.get('why') or 'Improves clarity and relevance.'}")
+            if before_text and after_text:
+                st.markdown("**Word-level diff**")
+                st.markdown(_inline_diff_html(before_text, after_text), unsafe_allow_html=True)
             before, after = st.columns(2)
             with before:
                 st.markdown("**Before**")
-                st.code(rewrite.get("before") or "(No original excerpt supplied.)", language="text")
+                st.code(before_text or "(No original excerpt supplied.)", language="text")
             with after:
                 st.markdown("**After**")
-                st.code(rewrite.get("text", ""), language="text")
+                st.code(after_text, language="text")
     for rewrite in baseline.get("sentence_rewrites", []):
         with st.container(border=True):
             st.markdown(f"**{rewrite['location']} · readability**")
@@ -409,6 +521,7 @@ def _render_result(result: dict[str, Any]) -> None:
             st.error(error)
         return
 
+    document = result.get("document", {})
     baseline = result.get("baseline", {})
     enhancement = result.get("enhancement", {})
     analysis = result.get("analysis", {})
@@ -432,45 +545,61 @@ def _render_result(result: dict[str, Any]) -> None:
         "quality_score",
         enhancement.get("score", round(baseline.get("score", 0) * 100 / 60)),
     )
+    usage = _token_usage_summary(result)
     st.subheader("SEO score and category breakdown")
     columns = st.columns(6)
     columns[0].markdown("[**Overall ↓**](#seo-checklist)")
     columns[0].markdown(f"## {score}/100")
     for column, category in zip(columns[1:], SEO_CATEGORIES):
         detail = baseline.get("categories", {}).get(category, {})
-        column.markdown(
-            f"[**{category} ↓**](#seo-{category.lower()})"
-        )
+        column.markdown(f"[**{category} ↓**](#seo-{category.lower()})")
         column.markdown(f"## {detail.get('score', 0)}/100")
-        column.caption(
-            f"{detail.get('passed', 0)}/{detail.get('total', 0)} checks"
-        )
+        column.caption(f"{detail.get('passed', 0)}/{detail.get('total', 0)} checks")
     st.progress(max(0, min(100, int(score))))
     st.caption(
         f"Deterministic quality score: {score}/100 · "
-        f"LLM calls used: {result.get('llm_calls', 0)}/2"
+        f"Words: {document.get('word_count', 0)} · "
+        f"LLM calls: {result.get('llm_calls', 0)}/2 · "
+        f"Tokens: {usage['total_tokens']} ({usage['input_tokens']} in / {usage['output_tokens']} out)"
     )
 
-    _render_keyword_summary(analysis)
-    _render_readability_review(analysis)
-    _render_geo_section(result)
-    _render_checklist(baseline.get("checks", []))
-    _render_seo_elements(enhancement)
-    _render_rewrites(result)
+    tab_checklist, tab_keywords, tab_assets, tab_rewrites = st.tabs(
+        [
+            "1. Checklist & Score",
+            "2. Keywords, GEO & Competitors",
+            "3. SEO Assets & JSON-LD",
+            "4. Before → After Rewrites",
+        ]
+    )
+    with tab_checklist:
+        _render_checklist(baseline.get("checks", []))
+        if enhancement.get("gap_analysis"):
+            st.subheader("Additional opportunities")
+            for item in enhancement["gap_analysis"]:
+                st.write(f"- {item}")
 
-    if enhancement.get("gap_analysis"):
-        st.subheader("Additional opportunities")
-        for item in enhancement["gap_analysis"]:
-            st.write(f"- {item}")
+    with tab_keywords:
+        _render_keyword_summary(analysis)
+        _render_geo_section(result)
+        _render_competitor_outlines(result.get("research", {}))
+
+    with tab_assets:
+        _render_seo_elements(document, enhancement)
+
+    with tab_rewrites:
+        _render_rewrites(result)
+        _render_readability_review(analysis)
+
     if result.get("warnings"):
         with st.expander("Network and provider warnings"):
             for warning in result["warnings"]:
                 st.warning(warning)
+
     report = _markdown_report(result)
     filename = re.sub(
         r"[^A-Za-z0-9._-]+",
         "-",
-        result.get("document", {}).get("filename", "case-study").rsplit(".", 1)[0],
+        document.get("filename", "case-study").rsplit(".", 1)[0],
     )
     st.download_button(
         "Download Optimized Markdown (.md)",
@@ -496,12 +625,18 @@ def main() -> None:
         "Upload a case study",
         type=[extension.lstrip(".") for extension in sorted(SUPPORTED_EXTENSIONS)],
     )
-    if uploaded and st.button("Analyze case study", type="primary"):
-        with st.spinner("Parsing, checking, researching and preparing recommendations..."):
-            result = seo_workflow.invoke(
-                {"filename": uploaded.name, "file_bytes": uploaded.getvalue()}
-            )
-        _render_result(result)
+    if uploaded:
+        file_bytes = uploaded.getvalue()
+        cache_key = _file_cache_key(uploaded.name, file_bytes)
+        if st.button("Analyze case study", type="primary"):
+            with st.spinner("Parsing, checking, researching and preparing recommendations..."):
+                st.session_state["seo_result"] = seo_workflow.invoke(
+                    {"filename": uploaded.name, "file_bytes": file_bytes}
+                )
+                st.session_state["seo_cache_key"] = cache_key
+
+        if st.session_state.get("seo_cache_key") == cache_key and "seo_result" in st.session_state:
+            _render_result(st.session_state["seo_result"])
 
 
 if __name__ == "__main__":
