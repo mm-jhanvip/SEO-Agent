@@ -11,7 +11,7 @@ from typing import Any
 import streamlit as st
 
 from app.graph.workflow import seo_workflow
-from app.services.assembler import build_optimized_docx_bytes
+from app.services.assembler import build_optimized_case_study, build_optimized_docx_bytes
 from app.services.parser import SUPPORTED_EXTENSIONS
 from app.services.scorer import generate_json_ld
 
@@ -593,7 +593,9 @@ def _render_result(result: dict[str, Any]) -> None:
         _render_readability_review(analysis)
 
     with tab_full_doc:
-        optimized = result.get("optimized_case_study", {})
+        optimized = result.get("optimized_case_study") or build_optimized_case_study(
+            document, analysis, enhancement, baseline
+        )
         st.subheader("Publish-Ready Optimized Case Study")
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Original Score", f"{optimized.get('before_score', score)}/100")

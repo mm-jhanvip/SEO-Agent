@@ -11,9 +11,11 @@ class SEOState(TypedDict, total=False):
     research: dict[str, Any]
     analysis: dict[str, Any]
     enhancement: dict[str, Any]
+    optimized_case_study: dict[str, Any]
     warnings: list[str]
     errors: list[str]
     llm_calls: int
+    token_usage: dict[str, int]
     analysis_available: bool
     llm_error: str
     recommendation_mode: str

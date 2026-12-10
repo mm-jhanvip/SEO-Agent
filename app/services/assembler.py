@@ -182,6 +182,18 @@ def build_optimized_case_study(
     }
 
 
+def _add_formatted_paragraph(doc: Any, text: str, style: str | None = None) -> None:
+    paragraph = doc.add_paragraph(style=style) if style else doc.add_paragraph()
+    for part in re.split(r"(\*\*[^*]+\*\*)", text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            run = paragraph.add_run(part[2:-2])
+            run.bold = True
+        else:
+            paragraph.add_run(part)
+
+
 def build_optimized_docx_bytes(
     optimized: dict[str, Any], enhancement: dict[str, Any]
 ) -> bytes:
@@ -206,9 +218,11 @@ def build_optimized_docx_bytes(
             doc.add_heading(line[4:].strip(), level=3)
         elif line.startswith("- "):
             for bullet in line.splitlines():
-                doc.add_paragraph(bullet.lstrip("- ").strip(), style="List Bullet")
+                _add_formatted_paragraph(
+                    doc, bullet.lstrip("- ").strip(), style="List Bullet"
+                )
         else:
-            doc.add_paragraph(line)
+            _add_formatted_paragraph(doc, line)
 
     buffer = BytesIO()
     doc.save(buffer)
