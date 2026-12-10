@@ -7,11 +7,20 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document
+from docx.enum.text import WD_BREAK
 from docx.oxml.text.paragraph import CT_P
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
 from app.services.parser import candidate_facts
+
+
+def _add_plain_paragraph(document, text: str = "") -> Paragraph:
+    element = document._body._body.add_p()
+    paragraph = Paragraph(element, document._body)
+    if text:
+        paragraph.add_run(text)
+    return paragraph
 
 
 def _contains_exact_fact(fact: str, text: str) -> bool:
@@ -30,7 +39,7 @@ def _replace_paragraph_text(paragraph: Paragraph, text: str) -> None:
 
 
 def _add_labeled_text(document, label: str, value: str) -> None:
-    paragraph = document.add_paragraph()
+    paragraph = _add_plain_paragraph(document)
     paragraph.add_run(f"{label}: ").bold = True
     paragraph.add_run(value or "Not provided.")
 
@@ -40,7 +49,7 @@ def _add_heading(document, text: str, level: int) -> None:
     if any(style.name == style_name for style in document.styles):
         document.add_heading(text, level=level)
         return
-    paragraph = document.add_paragraph()
+    paragraph = _add_plain_paragraph(document)
     run = paragraph.add_run(text)
     run.bold = True
     run.font.size = Pt({1: 16, 2: 14, 3: 12}.get(level, 12))
@@ -50,7 +59,7 @@ def _add_list_item(document, text: str) -> None:
     if any(style.name == "List Bullet" for style in document.styles):
         document.add_paragraph(str(text), style="List Bullet")
     else:
-        document.add_paragraph(f"- {text}")
+        _add_plain_paragraph(document, f"- {text}")
 
 
 def _append_recommendations(document, result: dict[str, Any], applied: list[dict[str, str]], deferred: list[dict[str, str]]) -> None:
@@ -60,9 +69,10 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
     research = result.get("research", {})
     geo = analysis.get("ai_overview_keywords", {})
 
-    document.add_page_break()
+    _add_plain_paragraph(document).add_run().add_break(WD_BREAK.PAGE)
     _add_heading(document, "SEO Recommendations — Review Before Publishing", level=1)
-    document.add_paragraph(
+    _add_plain_paragraph(
+        document,
         "Only exact, uniquely matched rewrites that preserved the relevant locked "
         "facts were applied to the original text. The recommendations below are "
         "suggestions and should be reviewed before publication."
@@ -82,7 +92,8 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
             _add_labeled_text(document, "Before", item.get("before", ""))
             _add_labeled_text(document, "After", item.get("text", ""))
     else:
-        document.add_paragraph(
+        _add_plain_paragraph(
+            document,
             "No rewrite could be applied safely. Original case-study content was "
             "left unchanged."
         )
@@ -129,7 +140,9 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
     for index, query in enumerate(queries):
         _add_heading(document, str(query), level=3)
         answer = snippets[index] if index < len(snippets) else ""
-        document.add_paragraph(answer or "No grounded answer snippet was returned.")
+        _add_plain_paragraph(
+            document, answer or "No grounded answer snippet was returned."
+        )
     for suggestion in research.get("suggestions", []):
         _add_list_item(document, str(suggestion))
 
@@ -154,7 +167,7 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
             _add_labeled_text(document, "Suggested after", item.get("text", ""))
             _add_labeled_text(document, "Reason not auto-applied", item["reason"])
     else:
-        document.add_paragraph("There are no deferred rewrites.")
+        _add_plain_paragraph(document, "There are no deferred rewrites.")
 
     return document
 

@@ -483,7 +483,13 @@ class RuntimeTests(unittest.TestCase):
     def test_optimized_docx_handles_documents_without_standard_styles(self):
         source = Document()
         source.add_paragraph("Source content remains intact.")
-        for style_name in ("Heading 1", "Heading 2", "Heading 3", "List Bullet"):
+        for style_name in (
+            "Normal",
+            "Heading 1",
+            "Heading 2",
+            "Heading 3",
+            "List Bullet",
+        ):
             source.styles.element.remove(source.styles[style_name].element)
         stream = BytesIO()
         source.save(stream)
@@ -497,6 +503,14 @@ class RuntimeTests(unittest.TestCase):
                 "enhancement": {
                     "outline": ["H1: Suggested title", "H2: Approach"],
                     "image_alt_text": ["Diagram of the approach"],
+                    "rewritten_sections": [
+                        {
+                            "location": "Introduction",
+                            "before": "Source content remains intact.",
+                            "text": "Updated source content remains intact.",
+                            "why": "Clarifies the introduction.",
+                        }
+                    ],
                 },
             },
         )
@@ -504,6 +518,8 @@ class RuntimeTests(unittest.TestCase):
         document_text = "\n".join(paragraph.text for paragraph in updated.paragraphs)
 
         self.assertIn("SEO Recommendations — Review Before Publishing", document_text)
+        self.assertIn("Before: Source content remains intact.", document_text)
+        self.assertIn("After: Updated source content remains intact.", document_text)
         self.assertIn("H1: Suggested title", document_text)
         self.assertIn("- Diagram of the approach", document_text)
 
