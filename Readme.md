@@ -6,6 +6,7 @@ Build a lightweight, free-tool Python application that ingests uploaded case stu
 ## 2. Tech Stack (100% Free / Open-Source)
 - **Parsing & NLP:** `pymupdf` (`fitz`), `python-docx`, `beautifulsoup4`, `textstat`
 - DOCX extraction includes body paragraphs and text inside Word tables, so both contribute to word counts and SEO analysis.
+- DOCX uploads can be downloaded as an optimized copy: safe exact rewrites are applied, while remaining recommendations are appended for review.
 - **Free SERP / Keywords:** `httpx` (Google Suggest endpoint `https://suggestqueries.google.com/complete/search`), `duckduckgo-search`
 - **Orchestration & Schemas:** `langgraph` (`StateGraph`), `pydantic` v2
 - **LLM Providers:** Local `Ollama` (`qwen2.5:7b` via `langchain-ollama`) or free-tier `Gemini` (`langchain-google-genai`), selected via `.env`

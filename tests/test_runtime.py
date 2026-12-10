@@ -12,6 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 from app.graph.workflow import seo_workflow
 from app.schemas import Analysis, Enhancement, Rewrite
+from app.services.docx_export import build_optimized_docx
 from app.services.scorer import check_seo, fallback_seo_elements
 from app.services.seo_free import (
     extract_title_terms,
@@ -146,6 +147,7 @@ class RuntimeTests(unittest.TestCase):
 
         self.assertEqual(invoke.call_count, 2)
         self.assertEqual(result["llm_calls"], 2)
+        self.assertEqual(result["file_bytes"], SAMPLE_TEXT.encode("utf-8"))
         self.assertEqual(
             result["enhancement"]["score"], result["baseline"]["quality_score"]
         )
@@ -430,6 +432,53 @@ class RuntimeTests(unittest.TestCase):
                 for item in parsed["headings"]
             )
         )
+
+    def test_optimized_docx_applies_only_fact_safe_exact_rewrites(self):
+        source = Document()
+        source.add_paragraph("Acme reported 15% growth.")
+        table = source.add_table(rows=1, cols=1)
+        table.cell(0, 0).text = "The team generated 12 leads."
+        stream = BytesIO()
+        source.save(stream)
+        result = {
+            "document": {"filename": "acme-case-study.docx"},
+            "analysis": {"locked_facts": ["15%", "12"]},
+            "baseline": {"quality_score": 75, "checks": []},
+            "enhancement": {
+                "meta_title": "Acme B2B growth case study",
+                "rewritten_sections": [
+                    {
+                        "section": "Results",
+                        "location": "Intro",
+                        "before": "Acme reported 15% growth.",
+                        "text": "Acme documented 15% growth during the initiative.",
+                        "why": "Clarifies the result.",
+                    },
+                    {
+                        "section": "Results",
+                        "location": "Table 1",
+                        "before": "The team generated 12 leads.",
+                        "text": "The team improved lead generation.",
+                        "why": "Shorter wording.",
+                    },
+                ],
+            },
+            "recommendation_mode": "Gemini LLM",
+        }
+
+        updated_bytes = build_optimized_docx(stream.getvalue(), result)
+        updated = Document(BytesIO(updated_bytes))
+        paragraph_texts = [paragraph.text for paragraph in updated.paragraphs]
+        table_text = updated.tables[0].cell(0, 0).text
+        all_text = "\n".join(paragraph_texts + [table_text])
+
+        self.assertIn(
+            "Acme documented 15% growth during the initiative.", paragraph_texts
+        )
+        self.assertEqual(table_text, "The team generated 12 leads.")
+        self.assertIn("SEO Recommendations — Review Before Publishing", all_text)
+        self.assertIn("Rewrites to apply manually", all_text)
+        self.assertIn("The replacement did not preserve locked facts: 12", all_text)
 
     def test_long_sentence_suggestion_preserves_source_words_and_metrics(self):
         long_sentence = (
