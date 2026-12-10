@@ -480,6 +480,33 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("Rewrites to apply manually", all_text)
         self.assertIn("The replacement did not preserve locked facts: 12", all_text)
 
+    def test_optimized_docx_handles_documents_without_standard_styles(self):
+        source = Document()
+        source.add_paragraph("Source content remains intact.")
+        for style_name in ("Heading 1", "Heading 2", "Heading 3", "List Bullet"):
+            source.styles.element.remove(source.styles[style_name].element)
+        stream = BytesIO()
+        source.save(stream)
+
+        updated_bytes = build_optimized_docx(
+            stream.getvalue(),
+            {
+                "document": {"filename": "minimal.docx"},
+                "analysis": {},
+                "baseline": {"checks": []},
+                "enhancement": {
+                    "outline": ["H1: Suggested title", "H2: Approach"],
+                    "image_alt_text": ["Diagram of the approach"],
+                },
+            },
+        )
+        updated = Document(BytesIO(updated_bytes))
+        document_text = "\n".join(paragraph.text for paragraph in updated.paragraphs)
+
+        self.assertIn("SEO Recommendations — Review Before Publishing", document_text)
+        self.assertIn("H1: Suggested title", document_text)
+        self.assertIn("- Diagram of the approach", document_text)
+
     def test_long_sentence_suggestion_preserves_source_words_and_metrics(self):
         long_sentence = (
             "Acme used the platform to improve reporting, while the team retained "

@@ -8,6 +8,7 @@ from typing import Any
 
 from docx import Document
 from docx.oxml.text.paragraph import CT_P
+from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
 from app.services.parser import candidate_facts
@@ -34,6 +35,24 @@ def _add_labeled_text(document, label: str, value: str) -> None:
     paragraph.add_run(value or "Not provided.")
 
 
+def _add_heading(document, text: str, level: int) -> None:
+    style_name = f"Heading {level}"
+    if any(style.name == style_name for style in document.styles):
+        document.add_heading(text, level=level)
+        return
+    paragraph = document.add_paragraph()
+    run = paragraph.add_run(text)
+    run.bold = True
+    run.font.size = Pt({1: 16, 2: 14, 3: 12}.get(level, 12))
+
+
+def _add_list_item(document, text: str) -> None:
+    if any(style.name == "List Bullet" for style in document.styles):
+        document.add_paragraph(str(text), style="List Bullet")
+    else:
+        document.add_paragraph(f"- {text}")
+
+
 def _append_recommendations(document, result: dict[str, Any], applied: list[dict[str, str]], deferred: list[dict[str, str]]) -> None:
     analysis = result.get("analysis", {})
     enhancement = result.get("enhancement", {})
@@ -42,7 +61,7 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
     geo = analysis.get("ai_overview_keywords", {})
 
     document.add_page_break()
-    document.add_heading("SEO Recommendations — Review Before Publishing", level=1)
+    _add_heading(document, "SEO Recommendations — Review Before Publishing", level=1)
     document.add_paragraph(
         "Only exact, uniquely matched rewrites that preserved the relevant locked "
         "facts were applied to the original text. The recommendations below are "
@@ -55,10 +74,10 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
         document, "Recommendation mode", result.get("recommendation_mode", "Unknown")
     )
 
-    document.add_heading("Applied safe rewrites", level=2)
+    _add_heading(document, "Applied safe rewrites", level=2)
     if applied:
         for item in applied:
-            document.add_heading(item.get("location") or "Content", level=3)
+            _add_heading(document, item.get("location") or "Content", level=3)
             _add_labeled_text(document, "Why", item.get("why", ""))
             _add_labeled_text(document, "Before", item.get("before", ""))
             _add_labeled_text(document, "After", item.get("text", ""))
@@ -68,7 +87,7 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
             "left unchanged."
         )
 
-    document.add_heading("Recommended metadata and page elements", level=2)
+    _add_heading(document, "Recommended metadata and page elements", level=2)
     for label, key in (
         ("Meta title", "meta_title"),
         ("Meta description", "meta_description"),
@@ -77,58 +96,59 @@ def _append_recommendations(document, result: dict[str, Any], applied: list[dict
         ("Call to action", "cta"),
     ):
         _add_labeled_text(document, label, enhancement.get(key, ""))
-    document.add_heading("Suggested H1-H3 outline", level=3)
+    _add_heading(document, "Suggested H1-H3 outline", level=3)
     for item in enhancement.get("outline", []):
-        document.add_paragraph(str(item), style="List Bullet")
+        _add_list_item(document, str(item))
 
-    document.add_heading("FAQs", level=3)
+    _add_heading(document, "FAQs", level=3)
     for faq in enhancement.get("faqs", []):
         _add_labeled_text(document, "Question", faq.get("question", ""))
         _add_labeled_text(document, "Answer", faq.get("answer", ""))
 
-    document.add_heading("Image alt text", level=3)
+    _add_heading(document, "Image alt text", level=3)
     for item in enhancement.get("image_alt_text", []):
-        document.add_paragraph(str(item), style="List Bullet")
+        _add_list_item(document, str(item))
 
     for label, key in (
         ("Internal link suggestions", "internal_links"),
         ("External link suggestions", "external_links"),
     ):
-        document.add_heading(label, level=3)
+        _add_heading(document, label, level=3)
         for item in enhancement.get(key, []):
-            document.add_paragraph(str(item), style="List Bullet")
+            _add_list_item(document, str(item))
 
-    document.add_heading("Google AI Overview (GEO)", level=2)
+    _add_heading(document, "Google AI Overview (GEO)", level=2)
     title_terms = geo.get("title_core_terms") or research.get("title_terms", {}).get(
         "title_core_terms", []
     )
     _add_labeled_text(document, "Title core terms", ", ".join(title_terms))
     for query in research.get("title_trigger_queries", []):
-        document.add_paragraph(str(query), style="List Bullet")
+        _add_list_item(document, str(query))
     queries = geo.get("ai_overview_queries", [])
     snippets = geo.get("direct_answer_snippets", [])
     for index, query in enumerate(queries):
-        document.add_heading(str(query), level=3)
+        _add_heading(document, str(query), level=3)
         answer = snippets[index] if index < len(snippets) else ""
         document.add_paragraph(answer or "No grounded answer snippet was returned.")
     for suggestion in research.get("suggestions", []):
-        document.add_paragraph(str(suggestion), style="List Bullet")
+        _add_list_item(document, str(suggestion))
 
-    document.add_heading("Checklist fixes", level=2)
+    _add_heading(document, "Checklist fixes", level=2)
     for item in baseline.get("checks", []):
-        document.add_heading(
+        _add_heading(
+            document,
             f"{item.get('status', 'review').upper()}: {item.get('item', 'SEO check')}",
-            level=3,
+            3,
         )
         _add_labeled_text(document, "Where", item.get("location", ""))
         _add_labeled_text(document, "What was found", item.get("current", ""))
         _add_labeled_text(document, "How to improve", item.get("action", ""))
         _add_labeled_text(document, "Replacement", item.get("replacement", ""))
 
-    document.add_heading("Rewrites to apply manually", level=2)
+    _add_heading(document, "Rewrites to apply manually", level=2)
     if deferred:
         for item in deferred:
-            document.add_heading(item.get("location") or "Content", level=3)
+            _add_heading(document, item.get("location") or "Content", level=3)
             _add_labeled_text(document, "Why", item.get("why", ""))
             _add_labeled_text(document, "Before", item.get("before", ""))
             _add_labeled_text(document, "Suggested after", item.get("text", ""))
