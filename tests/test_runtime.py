@@ -1,10 +1,12 @@
 import os
 import re
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from docx import Document
 from dotenv import dotenv_values
 from streamlit.testing.v1 import AppTest
 
@@ -400,6 +402,33 @@ class RuntimeTests(unittest.TestCase):
         self.assertGreater(
             check_seo(improved_document)["categories"]["Metadata"]["score"],
             check_seo(base_document)["categories"]["Metadata"]["score"],
+        )
+
+    def test_docx_parser_counts_paragraphs_and_table_content(self):
+        from app.services.parser import parse_document
+
+        source = Document()
+        source.add_paragraph("Paragraph addition has eight words in this sentence.")
+        table = source.add_table(rows=1, cols=1)
+        table.cell(0, 0).text = (
+            "Table addition has seven useful words for the case study."
+        )
+        table.cell(0, 0).paragraphs[0].style = "Heading 2"
+        stream = BytesIO()
+        source.save(stream)
+
+        parsed = parse_document("updated-case-study.docx", stream.getvalue())
+
+        self.assertIn("Paragraph addition", parsed["text"])
+        self.assertIn("Table addition", parsed["text"])
+        self.assertEqual(
+            parsed["word_count"], len(re.findall(r"\b[\w'-]+\b", parsed["text"]))
+        )
+        self.assertTrue(
+            any(
+                item["level"] == "h2" and "Table addition" in item["text"]
+                for item in parsed["headings"]
+            )
         )
 
     def test_long_sentence_suggestion_preserves_source_words_and_metrics(self):

@@ -34,10 +34,15 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
     elif extension == ".docx":
         from docx import Document
         from io import BytesIO
+        from docx.oxml.text.paragraph import CT_P
+        from docx.text.paragraph import Paragraph
 
         document = Document(BytesIO(data))
         paragraphs = []
-        for paragraph in document.paragraphs:
+        for element in document._element.body.iter():
+            if not isinstance(element, CT_P):
+                continue
+            paragraph = Paragraph(element, document)
             value = paragraph.text.strip()
             if not value:
                 continue
