@@ -28,7 +28,7 @@ def _source_title(document: dict[str, Any]) -> str:
     return re.sub(r"[-_]+", " ", filename).strip() or "B2B Case Study"
 
 
-def _bounded_copy(text: str, minimum: int, maximum: int, filler: str) -> str:
+def bounded_copy(text: str, minimum: int, maximum: int, filler: str) -> str:
     result = re.sub(r"\s+", " ", text).strip()
     if len(result) > maximum:
         shortened = result[:maximum].rsplit(" ", 1)[0].rstrip(" ,:;|-")
@@ -56,14 +56,14 @@ def fallback_seo_elements(
     source_title = _source_title(document)
     keyword = next((str(value).strip() for value in (keywords or []) if str(value).strip()), "")
     title_core = keyword if keyword and keyword.lower() not in source_title.lower() else source_title
-    meta_title = _bounded_copy(
+    meta_title = bounded_copy(
         f"{title_core} | B2B Case Study: Strategy, Results & Lessons",
         50,
         60,
         " | B2B Case Study: Strategy and Results",
     )
     topic = keyword or source_title
-    description = _bounded_copy(
+    description = bounded_copy(
         f"Explore {topic} in this case study. Review the documented challenge, "
         "approach, and results, then find practical takeaways your B2B team can "
         "apply to future projects.",
@@ -76,7 +76,7 @@ def fallback_seo_elements(
         if keyword and keyword.lower() not in source_title.lower()
         else source_title
     )
-    h1 = _bounded_copy(h1, 1, 120, "")
+    h1 = bounded_copy(h1, 1, 120, "")
     headings = document.get("headings", [])
     outline = [f"H1: {h1}"]
     for item in headings:
@@ -162,7 +162,16 @@ def generate_json_ld(
 
 
 def _sentences(text: str) -> list[str]:
-    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+    results: list[str] = []
+    for block in re.split(r"\n+", text.strip()):
+        cleaned = block.strip()
+        if not cleaned:
+            continue
+        for part in re.split(r"(?<=[.!?])\s+", cleaned):
+            sentence = part.strip()
+            if sentence:
+                results.append(sentence)
+    return results
 
 
 def _sentence_word_count(sentence: str) -> int:
@@ -245,7 +254,7 @@ def check_seo(
     locked_facts = locked_facts or []
     detected_facts = list(dict.fromkeys(candidate_facts(text) + locked_facts))
     flesch_reading_ease = getattr(textstat, "flesch_reading_ease")
-    readability = flesch_reading_ease(text) if word_count >= 30 else None
+    readability = float(flesch_reading_ease(text)) if word_count >= 30 else None
     readability_good = readability is not None and readability >= 50 and not sentence_items
     paragraph_good = len(paragraphs) >= 3 and not long_paragraphs
 
@@ -321,8 +330,10 @@ def check_seo(
         "Metadata",
         "pass" if 50 <= len(title) <= 60 else "warn",
         "Title",
-        title if title else "No <title> element found.",
-        "Keep the current title." if 50 <= len(title) <= 60 else "Set a concise title in page metadata.",
+        f"{title} ({len(title)} chars)" if title else "No <title> element found.",
+        "Keep the current title."
+        if 50 <= len(title) <= 60
+        else "Set a concise 50-60 character title in page metadata.",
         "No replacement required."
         if 50 <= len(title) <= 60
         else f"<title>{assets['meta_title']}</title>",
@@ -332,10 +343,12 @@ def check_seo(
         "Metadata",
         "pass" if 140 <= len(description) <= 160 else "warn",
         "Meta description",
-        description if description else "No meta description found.",
+        f"{description} ({len(description)} chars)"
+        if description
+        else "No meta description found.",
         "Keep the current description."
         if 140 <= len(description) <= 160
-        else "Add a concise summary to the page metadata.",
+        else "Set a concise 140-160 character summary in page metadata.",
         "No replacement required."
         if 140 <= len(description) <= 160
         else f'<meta name="description" content="{assets["meta_description"]}">',

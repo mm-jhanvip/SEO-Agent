@@ -1,14 +1,30 @@
-"""Document extraction and bounded text slicing."""
+"""Document extraction, PDF layout reconstruction, and bounded text slicing."""
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from bs4 import BeautifulSoup
 
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".html", ".htm"}
+
+_METADATA_PATTERNS = (
+    (re.compile(r"^(?:meta\s+)?title\s*:\s*(.*)$", re.IGNORECASE), "title"),
+    (
+        re.compile(r"^(?:meta\s+)?description\s*:\s*(.*)$", re.IGNORECASE),
+        "meta_description",
+    ),
+    (re.compile(r"^(?:url\s+)?slug\s*:\s*(.*)$", re.IGNORECASE), "url_slug"),
+)
+_STRIP_ONLY_PATTERNS = (
+    re.compile(r"^SEO\s+METADATA(?:\s*[&/]\s*SEARCH\s+ARCHITECTURE|\s*\([^)]*\))?$", re.IGNORECASE),
+    re.compile(r"^(?:primary|secondary|long[- ]tail)\s+keywords\s*:\s*.*$", re.IGNORECASE),
+    re.compile(r"^Page\s+\d+\s+of\s+\d+$", re.IGNORECASE),
+)
 
 
 def _decode(data: bytes) -> str:
@@ -16,13 +32,204 @@ def _decode(data: bytes) -> str:
 
 
 def candidate_facts(text: str, limit: int = 60) -> list[str]:
-    """Capture exact numeric strings as a conservative first-pass fact lock."""
+    """Capture high-signal numeric metrics while ignoring page numbers and list markers."""
+    cleaned_text = re.sub(r"\bPage\s+\d+\s+of\s+\d+\b", " ", text, flags=re.IGNORECASE)
+    cleaned_text = re.sub(r"(?m)^\s*\d{1,2}[.)]\s+", " ", cleaned_text)
     candidates = re.findall(
-        r"(?<![\w])(?:[$€£]\s?\d[\d,]*(?:\.\d+)?%?|\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion))?)(?![\w])",
-        text,
+        r"(?<![\w.])(?:[$€£]\s?\d[\d,]*(?:\.\d+)?%?|\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion|ms|sec|min|hr|hours|days|gb|tb|mb)\b)|\d{2,}(?:,\d{3})*(?:\.\d+)?)(?![\w.])",
+        cleaned_text,
         flags=re.IGNORECASE,
     )
     return list(dict.fromkeys(item.strip() for item in candidates if item.strip()))[:limit]
+
+
+def _extract_metadata_from_blocks(
+    blocks: list[str],
+) -> tuple[list[str], str, str, str]:
+    """Extract CMS metadata fields from text blocks and strip metadata headers from body."""
+    title = ""
+    meta_description = ""
+    url_slug = ""
+    kept_blocks: list[str] = []
+
+    for block in blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        remaining_lines: list[str] = []
+        active_field: str | None = None
+
+        for line in lines:
+            if any(pat.match(line) for pat in _STRIP_ONLY_PATTERNS):
+                active_field = None
+                continue
+
+            matched_meta = False
+            for pattern, field in _METADATA_PATTERNS:
+                match = pattern.match(line)
+                if match:
+                    value = match.group(1).strip()
+                    if field == "title" and not title:
+                        title = value
+                    elif field == "meta_description" and not meta_description:
+                        meta_description = value
+                    elif field == "url_slug" and not url_slug:
+                        url_slug = value
+                    active_field = field
+                    matched_meta = True
+                    break
+            if matched_meta:
+                continue
+
+            # Join wrapped continuation lines of multi-line Meta Description in PDFs
+            if (
+                active_field == "meta_description"
+                and meta_description
+                and len(meta_description) < 170
+                and not line.endswith(":")
+                and line[0].islower()
+            ):
+                meta_description = f"{meta_description} {line}".strip()
+                continue
+
+            active_field = None
+            remaining_lines.append(line)
+
+        if remaining_lines:
+            kept_blocks.append("\n".join(remaining_lines))
+
+    return kept_blocks, title, meta_description, url_slug
+
+
+def _parse_pdf_bytes(data: bytes) -> tuple[str, list[dict[str, str]], list[str]]:
+    """Extract PDF paragraphs, real font-sized headings, and URI links without page footers."""
+    import pymupdf
+
+    extracted_links: list[str] = []
+    page_blocks: list[list[dict[str, Any]]] = []
+    line_freq: Counter[str] = Counter()
+
+    with pymupdf.open(stream=data, filetype="pdf") as document:
+        for page in document:
+            for link in page.get_links():
+                uri = str(link.get("uri", "")).strip()
+                if uri:
+                    extracted_links.append(uri)
+
+            page_height = float(page.rect.height or 800.0)
+            blocks_for_page: list[dict[str, Any]] = []
+            try:
+                raw_dict = page.get_text("dict")
+                raw_blocks = raw_dict.get("blocks", []) if isinstance(raw_dict, dict) else []
+            except Exception:
+                raw_blocks = []
+
+            if raw_blocks:
+                for block in raw_blocks:
+                    if block.get("type") != 0:
+                        continue
+                    lines_text: list[str] = []
+                    sizes: list[float] = []
+                    bold_flags = 0
+                    total_spans = 0
+                    bbox = block.get("bbox", (0, 0, 0, 0))
+                    y0 = float(bbox[1]) if len(bbox) >= 4 else 0.0
+                    y1 = float(bbox[3]) if len(bbox) >= 4 else 0.0
+
+                    for line in block.get("lines", []):
+                        span_parts: list[str] = []
+                        for span in line.get("spans", []):
+                            span_txt = str(span.get("text", ""))
+                            if span_txt.strip():
+                                span_parts.append(span_txt)
+                                sizes.append(float(span.get("size", 11.0)))
+                                total_spans += 1
+                                if int(span.get("flags", 0)) & 16:
+                                    bold_flags += 1
+                        joined_line = re.sub(r"\s+", " ", "".join(span_parts)).strip()
+                        if joined_line:
+                            lines_text.append(joined_line)
+                            if y0 < page_height * 0.10 or y1 > page_height * 0.90:
+                                line_freq[joined_line.casefold()] += 1
+
+                    if lines_text:
+                        blocks_for_page.append(
+                            {
+                                "lines": lines_text,
+                                "max_size": max(sizes) if sizes else 11.0,
+                                "avg_size": (sum(sizes) / len(sizes)) if sizes else 11.0,
+                                "is_bold": total_spans > 0 and (bold_flags / total_spans) >= 0.6,
+                                "y0": y0,
+                                "y1": y1,
+                                "page_height": page_height,
+                            }
+                        )
+            else:
+                fallback_text = str(page.get_text("text"))
+                for para in re.split(r"\n\s*\n", fallback_text):
+                    lines_text = [ln.strip() for ln in para.splitlines() if ln.strip()]
+                    if lines_text:
+                        blocks_for_page.append(
+                            {
+                                "lines": lines_text,
+                                "max_size": 11.0,
+                                "avg_size": 11.0,
+                                "is_bold": False,
+                                "y0": 200.0,
+                                "y1": 220.0,
+                                "page_height": page_height,
+                            }
+                        )
+            page_blocks.append(blocks_for_page)
+
+    repeated_margin_lines = {txt for txt, count in line_freq.items() if count >= 2}
+    all_sizes = [
+        blk["avg_size"]
+        for p_blks in page_blocks
+        for blk in p_blks
+        if len(" ".join(blk["lines"])) > 25
+    ]
+    body_size = float(median(all_sizes)) if all_sizes else 11.0
+
+    paragraphs: list[str] = []
+    headings: list[dict[str, str]] = []
+    seen_h1 = False
+
+    for p_blks in page_blocks:
+        for blk in p_blks:
+            kept_lines = [
+                ln
+                for ln in blk["lines"]
+                if ln.casefold() not in repeated_margin_lines
+                and not re.fullmatch(r"Page\s+\d+\s+of\s+\d+", ln, re.IGNORECASE)
+            ]
+            if not kept_lines:
+                continue
+
+            joined = re.sub(r"\s+", " ", " ".join(kept_lines)).strip()
+            size_ratio = blk["max_size"] / max(6.0, body_size)
+            is_short_heading = (
+                len(joined) <= 145
+                and len(joined.split()) <= 18
+                and not joined.endswith((".", "!", "?", ";"))
+                and ":" not in joined.split()[0]
+            )
+
+            if is_short_heading and size_ratio >= 1.42 and not seen_h1:
+                headings.append({"level": "h1", "text": joined})
+                seen_h1 = True
+                paragraphs.append(joined)
+            elif is_short_heading and (
+                size_ratio >= 1.16
+                or (blk["is_bold"] and size_ratio >= 1.03 and len(kept_lines) <= 2)
+            ):
+                level = "h2" if size_ratio >= 1.16 else "h3"
+                headings.append({"level": level, "text": joined})
+                paragraphs.append(joined)
+            else:
+                paragraphs.append(joined)
+
+    return "\n\n".join(paragraphs), headings, list(dict.fromkeys(extracted_links))
 
 
 def parse_document(filename: str, data: bytes) -> dict[str, Any]:
@@ -36,20 +243,9 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
     url_slug = ""
     links: list[str] = []
     headings: list[dict[str, str]] = []
-    if extension == ".pdf":
-        import pymupdf
 
-        pages_text: list[str] = []
-        extracted_links: list[str] = []
-        with pymupdf.open(stream=data, filetype="pdf") as document:
-            for page in document:
-                pages_text.append(str(page.get_text("text")))
-                for link in page.get_links():
-                    uri = str(link.get("uri", "")).strip()
-                    if uri:
-                        extracted_links.append(uri)
-        text = "\n".join(pages_text)
-        links = list(dict.fromkeys(extracted_links))
+    if extension == ".pdf":
+        text, headings, links = _parse_pdf_bytes(data)
     elif extension == ".docx":
         from io import BytesIO
 
@@ -66,40 +262,13 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
                 and str(relationship.target_ref).strip()
             )
         )
-        paragraphs = []
-        metadata_patterns = (
-            (re.compile(r"^(?:meta\s+)?title\s*:\s*(.*)$", re.IGNORECASE), "title"),
-            (
-                re.compile(r"^(?:meta\s+)?description\s*:\s*(.*)$", re.IGNORECASE),
-                "meta_description",
-            ),
-            (re.compile(r"^(?:url\s+)?slug\s*:\s*(.*)$", re.IGNORECASE), "url_slug"),
-        )
+        paragraphs: list[str] = []
         for element in document._element.body.iter():
             if not isinstance(element, CT_P):
                 continue
             paragraph = Paragraph(element, document)
             value = paragraph.text.strip()
             if not value:
-                continue
-            if re.fullmatch(r"SEO\s+Metadata(?:\s*\([^)]*\))?", value, re.IGNORECASE):
-                continue
-            metadata_match = next(
-                (
-                    (match, field)
-                    for pattern, field in metadata_patterns
-                    if (match := pattern.match(value))
-                ),
-                None,
-            )
-            if metadata_match:
-                match, field = metadata_match
-                if field == "title" and not title:
-                    title = match.group(1).strip()
-                elif field == "meta_description" and not meta_description:
-                    meta_description = match.group(1).strip()
-                elif field == "url_slug" and not url_slug:
-                    url_slug = match.group(1).strip()
                 continue
             paragraphs.append(value)
             style = getattr(paragraph.style, "name", "") or ""
@@ -127,7 +296,7 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
         )
         for element in soup(["script", "style", "noscript", "svg"]):
             element.decompose()
-        text = soup.get_text("\n", strip=True)
+        text = soup.get_text("\n\n", strip=True)
     else:
         raw = _decode(data)
         if extension == ".md":
@@ -145,19 +314,44 @@ def parse_document(filename: str, data: bytes) -> dict[str, Any]:
         else:
             text = raw
 
+    raw_blocks = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+    cleaned_blocks, extracted_title, extracted_desc, extracted_slug = _extract_metadata_from_blocks(
+        raw_blocks
+    )
+    title = title or extracted_title
+    meta_description = meta_description or extracted_desc
+    url_slug = url_slug or extracted_slug
+    text = "\n\n".join(cleaned_blocks)
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
+
+    # Filter out any metadata headings that were stripped from body
+    stripped_heading_tokens = (
+        "seo metadata",
+        "meta title:",
+        "meta description:",
+        "url slug:",
+        "primary keywords:",
+        "secondary keywords:",
+    )
+    headings = [
+        h
+        for h in headings
+        if not any(h.get("text", "").lower().startswith(tok) for tok in stripped_heading_tokens)
+    ]
+
     if not headings:
-        for line in text.splitlines():
-            candidate = line.strip()
+        for block in cleaned_blocks:
+            candidate = re.sub(r"\s+", " ", block).strip()
             if (
                 candidate
-                and len(candidate) <= 90
-                and len(candidate.split()) <= 10
+                and len(candidate) <= 110
+                and len(candidate.split()) <= 14
                 and not candidate.endswith((".", "!", "?", ",", ";", ":"))
                 and not re.match(r"^[-*•\d]+[.)]\s", candidate)
             ):
-                headings.append({"level": "h2", "text": candidate})
+                level = "h1" if not headings else "h2"
+                headings.append({"level": level, "text": candidate})
             if len(headings) >= 20:
                 break
 

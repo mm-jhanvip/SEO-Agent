@@ -21,6 +21,8 @@ SKIPPED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
 TITLE_STOPWORDS = {
     "a", "an", "and", "case", "for", "from", "how", "in", "of", "on", "study",
     "the", "to", "using", "with", "by", "successful", "success", "story",
+    "seo", "optimized", "optimised", "pdf", "docx", "html", "md", "draft",
+    "final", "v1", "v2", "technical", "enterprise", "platform", "software",
 }
 OUTCOME_TERMS = {
     "benefit", "benefits", "conversion", "conversions", "cost", "costs",
@@ -31,10 +33,10 @@ OUTCOME_TERMS = {
 }
 TECHNOLOGY_TERMS = (
     "generative ai", "machine learning", "google cloud", "amazon web services",
-    "salesforce", "shopify", "hubspot", "kubernetes", "snowflake", "databricks",
-    "ollama", "gemini", "aws", "azure", "gcp", "ai", "api", "crm", "erp",
-    "seo", "saas", "cloud", "analytics", "automation", "data", "platform",
-    "software", "technology", "service",
+    "sql server", "t-sql", ".net", "c#", "salesforce", "shopify", "hubspot",
+    "kubernetes", "snowflake", "databricks", "ollama", "gemini", "aws",
+    "azure", "gcp", "ai", "api", "crm", "erp", "saas", "cloud",
+    "analytics", "automation", "data", "technology", "service",
 )
 
 
@@ -56,12 +58,23 @@ def _request_failure(url: str, exc: Exception, source: str) -> str:
     return f"{source} at {_host(url)} could not be fetched; skipped."
 
 
+def clean_filename_topic(filename: str) -> str:
+    """Strip file extension and SEO/draft suffixes from a filename."""
+    stem = Path(filename).stem
+    cleaned = re.sub(
+        r"[-_ ]*(?:seo[-_ ]*optimiz\w*|case[-_ ]*study|draft|final|v\d+)+",
+        " ",
+        stem,
+        flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.replace("_", " ").replace("-", " ")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def extract_title_terms(title: str, filename: str = "") -> dict[str, Any]:
     """Derive topic, technology/service, and outcome terms from a case-study title."""
-    filename_title = Path(filename).stem.replace("_", " ").replace("-", " ")
-    source = re.sub(r"\s+", " ", title or filename_title).strip()
-    if title and filename_title:
-        source = f"{source} {filename_title}"
+    clean_title = re.sub(r"\s+", " ", title or "").strip()
+    source = clean_title if clean_title else clean_filename_topic(filename)
     words = re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#'-]*", source.lower())
     core = list(
         dict.fromkeys(
@@ -78,7 +91,7 @@ def extract_title_terms(title: str, filename: str = "") -> dict[str, Any]:
 
     source_lower = source.lower()
     technology = next(
-        (term for term in TECHNOLOGY_TERMS if re.search(rf"\b{re.escape(term)}\b", source_lower)),
+        (term for term in TECHNOLOGY_TERMS if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", source_lower)),
         "",
     )
     if not technology:
@@ -189,10 +202,11 @@ def research(
     query: str, max_competitors: int = 3, filename: str = ""
 ) -> dict[str, Any]:
     """Fetch title-driven Autocomplete signals and up to three competitor outlines."""
-    terms = extract_title_terms(query, filename)
-    trigger_queries = title_trigger_queries(query, filename)
+    effective_title = query.strip() or clean_filename_topic(filename)
+    terms = extract_title_terms(effective_title, filename)
+    trigger_queries = title_trigger_queries(effective_title, filename)
     result: dict[str, Any] = {
-        "title": query,
+        "title": effective_title,
         "title_terms": terms,
         "title_trigger_queries": trigger_queries,
         "autocomplete_suggestions": [],
@@ -228,7 +242,7 @@ def research(
             from duckduckgo_search import DDGS
 
             search_results = DDGS().text(
-                terms["core_topic"] or query,
+                terms["core_topic"] or effective_title,
                 max_results=max_competitors + 3,
             )
             for item in search_results or []:

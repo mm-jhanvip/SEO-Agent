@@ -16,8 +16,8 @@ from app.prompts import ANALYZE_SYSTEM, ENHANCE_SYSTEM
 from app.schemas import Analysis, Enhancement
 from app.services.assembler import build_optimized_case_study
 from app.services.parser import candidate_facts, parse_document, slice_for_llm
-from app.services.scorer import check_seo, fallback_seo_elements
-from app.services.seo_free import research
+from app.services.scorer import bounded_copy, check_seo, fallback_seo_elements
+from app.services.seo_free import clean_filename_topic, research
 
 logger = logging.getLogger(__name__)
 
@@ -142,9 +142,12 @@ def research_node(state: dict[str, Any]) -> dict[str, Any]:
     if not state.get("document"):
         return {"research": {"suggestions": [], "competitors": [], "warnings": []}}
     document = state["document"]
-    query = next(
-        (heading["text"] for heading in document["headings"] if heading["level"] == "h1"),
-        document.get("title") or document["filename"],
+    headings = document.get("headings", [])
+    query = (
+        next((h["text"] for h in headings if h.get("level") == "h1"), "")
+        or document.get("title", "").strip()
+        or next((h["text"] for h in headings if h.get("level") == "h2"), "")
+        or clean_filename_topic(document.get("filename", ""))
     )
     result = research(query, filename=document.get("filename", ""))
     return {
@@ -265,14 +268,14 @@ def _validate_ai_overview_answers(
             issues.append("The LLM flagged, or did not confirm, support for every answer claim.")
         if not evidence_found:
             issues.append("The quoted source evidence could not be verified in the document.")
-        if not 40 <= word_count <= 60:
-            issues.append("The answer is not within the required 40-60 word range.")
+        if not 35 <= word_count <= 70:
+            issues.append(f"The answer ({word_count} words) is outside the 35-70 word snippet target.")
 
         verified = (
             query_relevant
             and answer_supported
             and evidence_found
-            and 40 <= word_count <= 60
+            and 35 <= word_count <= 70
         )
         alignment_results.append(
             {
@@ -369,6 +372,18 @@ def _fill_missing_recommendations(
     for field in fields:
         if not result.get(field):
             result[field] = fallback.get(field, [])
+
+    # Keep meta title strictly within 50-60 chars and meta description within 140-160 chars
+    raw_title = str(result.get("meta_title", "")).strip()
+    if raw_title and not (50 <= len(raw_title) <= 60):
+        result["meta_title"] = bounded_copy(raw_title, 50, 60, " | B2B Case Study")
+
+    raw_desc = str(result.get("meta_description", "")).strip()
+    if raw_desc and not (140 <= len(raw_desc) <= 160):
+        result["meta_description"] = bounded_copy(
+            raw_desc, 140, 160, " Explore key engineering lessons and verified results."
+        )
+
     result["score"] = max(0, min(100, int(result.get("score") or fallback["score"])))
     result["gap_analysis"] = list(
         dict.fromkeys(result.get("gap_analysis", []) + fallback.get("gap_analysis", []))
@@ -472,13 +487,6 @@ def analyze_node(state: dict[str, Any]) -> dict[str, Any]:
             "recommendation_mode": "Rule-Based Fallback",
             "warnings": list(state.get("warnings", [])) + [warning],
         }
-
-
-def _all_rewrite_text(enhancement: dict[str, Any]) -> str:
-    return "\n".join(
-        str(section.get("text", ""))
-        for section in enhancement.get("rewritten_sections", [])
-    )
 
 
 def _fact_is_preserved(fact: str, rewrite: str) -> bool:
@@ -587,6 +595,17 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             result.get("rewritten_sections", []),
             analysis.get("locked_facts", []),
         )
+        if not safe_rewrites and baseline.get("sentence_rewrites"):
+            safe_rewrites = [
+                {
+                    "section": "Readability",
+                    "location": item["location"],
+                    "before": item["before"],
+                    "text": item["after"],
+                    "why": "Splits long sentence at clause boundaries while preserving all facts.",
+                }
+                for item in baseline.get("sentence_rewrites", [])
+            ]
         result["rewritten_sections"] = safe_rewrites
         if fact_warnings:
             result.setdefault("gap_analysis", []).extend(fact_warnings)
