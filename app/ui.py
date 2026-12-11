@@ -596,21 +596,48 @@ def _render_video_promo(
 ) -> None:
     st.subheader("Case Study Promo Video Generator")
     st.caption(
-        "Generates a 3-slide summary MP4 locally for free, or renders an AI clip "
-        "via Google Veo using your case study description and locked metrics."
+        "Renders a 24 FPS animated motion-graphic MP4 with neural voiceover locally for free, "
+        "or generates a cinematic clip via Google Veo."
     )
     brief = build_case_study_video_brief(document, analysis, enhancement)
-    aspect_ratio = st.radio(
-        "Aspect ratio",
-        ["16:9", "9:16"],
-        horizontal=True,
-        help="Use 16:9 for LinkedIn/YouTube or 9:16 for Reels/Shorts.",
-        key=f"video_aspect_{cache_key}",
-    )
+
+    opt_col1, opt_col2 = st.columns(2)
+    with opt_col1:
+        aspect_ratio = str(
+            st.radio(
+                "Aspect ratio",
+                ["16:9", "9:16"],
+                horizontal=True,
+                help="Use 16:9 for LinkedIn/YouTube or 9:16 for Reels/Shorts.",
+                key=f"video_aspect_{cache_key}",
+            )
+            or "16:9"
+        )
+    with opt_col2:
+        voice_choice = str(
+            st.selectbox(
+                "Voiceover narrator (100% Free Neural TTS)",
+                [
+                    "en-US-AndrewNeural",
+                    "en-US-AvaNeural",
+                    "en-US-BrianNeural",
+                    "en-GB-SoniaNeural",
+                    "None",
+                ],
+                key=f"video_voice_{cache_key}",
+            )
+            or "en-US-AndrewNeural"
+        )
+
+    with st.expander("Preview 4-scene storyboard & narration script"):
+        for idx, scene in enumerate(brief.get("scenes", []), start=1):
+            st.markdown(f"**Scene {idx} · {scene['badge']}:** {scene['title']}")
+            st.caption(f"Narration: {scene['narration']}")
+
     edited_prompt = st.text_area(
-        "AI Video Prompt (derived from your case study description & metrics)",
+        "AI Video Prompt (for Google Veo)",
         value=brief["veo_prompt"],
-        height=110,
+        height=95,
         key=f"video_prompt_{cache_key}",
     )
 
@@ -619,13 +646,14 @@ def _render_video_promo(
 
     vcol1, vcol2 = st.columns(2)
     with vcol1:
-        if st.button("Create Free Summary Video (.mp4)", type="primary", key="btn_free_video"):
-            with st.spinner("Rendering local 3-slide case study video..."):
+        if st.button("Create Animated Promo Video (.mp4)", type="primary", key="btn_free_video"):
+            with st.spinner("Synthesizing voiceover & rendering 24 FPS motion graphics..."):
                 try:
-                    st.session_state[video_state_key] = render_free_summary_video(
-                        brief, aspect_ratio=aspect_ratio
+                    mp4_bytes, note = render_free_summary_video(
+                        brief, aspect_ratio=aspect_ratio, voice=voice_choice
                     )
-                    st.session_state[label_state_key] = "Free Summary Video"
+                    st.session_state[video_state_key] = mp4_bytes
+                    st.session_state[label_state_key] = f"Animated Promo Video ({note})"
                 except Exception as exc:
                     st.error(f"Local video rendering failed: {exc}")
     with vcol2:
@@ -640,8 +668,7 @@ def _render_video_promo(
                 except Exception as exc:
                     st.error(
                         f"Veo API call failed: {exc}. "
-                        "If your Gemini API key is on the free tier without Veo billing, "
-                        "use the Free Summary Video button or paste the prompt above into Google AI Studio."
+                        "Use the Animated Promo Video button on the left for free narrated MP4s."
                     )
 
     video_bytes = st.session_state.get(video_state_key)
