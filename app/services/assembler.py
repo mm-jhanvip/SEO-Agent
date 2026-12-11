@@ -206,6 +206,9 @@ def build_optimized_docx_bytes(
     doc.add_paragraph(f"URL Slug: {enhancement.get('slug', '')}")
     doc.add_paragraph("")
 
+
+
+
     for block in re.split(r"\n\s*\n", optimized.get("clean_body_markdown", "").strip()):
         line = block.strip()
         if not line:

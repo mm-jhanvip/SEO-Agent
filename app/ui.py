@@ -1,4 +1,4 @@
-"""Streamlit workspace for SEO review, recommended copy, and export."""
+"""Streamlit workspace for SEO review, recommended copy, full assembly, and video promo."""
 
 from __future__ import annotations
 
@@ -14,6 +14,11 @@ from app.graph.workflow import seo_workflow
 from app.services.assembler import build_optimized_case_study, build_optimized_docx_bytes
 from app.services.parser import SUPPORTED_EXTENSIONS
 from app.services.scorer import generate_json_ld
+from app.services.video_maker import (
+    build_case_study_video_brief,
+    generate_veo_video,
+    render_free_summary_video,
+)
 
 SEO_CATEGORIES = ("Content", "Metadata", "Structure", "Readability", "Links")
 
@@ -516,7 +521,148 @@ def _render_rewrites(result: dict[str, Any]) -> None:
         st.info("No safe text rewrite was needed or produced. Use the checklist for precise copy changes.")
 
 
-def _render_result(result: dict[str, Any]) -> None:
+def _render_full_case_study(
+    result: dict[str, Any],
+    document: dict[str, Any],
+    analysis: dict[str, Any],
+    enhancement: dict[str, Any],
+    baseline: dict[str, Any],
+    fallback_score: int,
+) -> None:
+    optimized = result.get("optimized_case_study") or build_optimized_case_study(
+        document, analysis, enhancement, baseline
+    )
+    st.subheader("Publish-Ready Optimized Case Study")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Original Score", f"{optimized.get('before_score', fallback_score)}/100")
+    m2.metric(
+        "Optimized Score",
+        f"{optimized.get('after_score', fallback_score)}/100",
+        delta=f"{optimized.get('score_delta', 0):+d} pts",
+    )
+    m3.metric("Patched Sections", len(optimized.get("applied_rewrites", [])))
+    m4.metric("Optimized Word Count", optimized.get("word_count", 0))
+
+    unmatched = optimized.get("unmatched_rewrites", [])
+    if unmatched:
+        st.info(
+            f"{len(unmatched)} rewrite suggestion(s) could not be auto-matched verbatim "
+            "and remain available in Tab 4 for manual paste."
+        )
+
+    base_name = re.sub(
+        r"[^A-Za-z0-9._-]+",
+        "-",
+        document.get("filename", "case-study").rsplit(".", 1)[0],
+    )
+    dl_col1, dl_col2 = st.columns(2)
+    with dl_col1:
+        st.download_button(
+            "Download Publish-Ready Case Study (.md)",
+            data=optimized.get("publish_markdown", ""),
+            file_name=f"{base_name}-publish-ready.md",
+            mime="text/markdown",
+            type="primary",
+            key="dl_publish_md",
+        )
+    with dl_col2:
+        docx_bytes = build_optimized_docx_bytes(optimized, enhancement)
+        st.download_button(
+            "Download Publish-Ready Case Study (.docx)",
+            data=docx_bytes,
+            file_name=f"{base_name}-publish-ready.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            key="dl_publish_docx",
+        )
+
+    view_mode = st.radio(
+        "Preview format",
+        ["Rendered Preview", "Raw Publish-Ready Markdown"],
+        horizontal=True,
+        key="full_doc_preview_mode",
+    )
+    if view_mode == "Rendered Preview":
+        with st.container(border=True):
+            st.markdown(optimized.get("clean_body_markdown", ""))
+    else:
+        st.code(optimized.get("publish_markdown", ""), language="markdown")
+
+
+def _render_video_promo(
+    document: dict[str, Any],
+    analysis: dict[str, Any],
+    enhancement: dict[str, Any],
+    cache_key: str,
+) -> None:
+    st.subheader("Case Study Promo Video Generator")
+    st.caption(
+        "Generates a 3-slide summary MP4 locally for free, or renders an AI clip "
+        "via Google Veo using your case study description and locked metrics."
+    )
+    brief = build_case_study_video_brief(document, analysis, enhancement)
+    aspect_ratio = st.radio(
+        "Aspect ratio",
+        ["16:9", "9:16"],
+        horizontal=True,
+        help="Use 16:9 for LinkedIn/YouTube or 9:16 for Reels/Shorts.",
+        key=f"video_aspect_{cache_key}",
+    )
+    edited_prompt = st.text_area(
+        "AI Video Prompt (derived from your case study description & metrics)",
+        value=brief["veo_prompt"],
+        height=110,
+        key=f"video_prompt_{cache_key}",
+    )
+
+    video_state_key = f"video_bytes:{cache_key}"
+    label_state_key = f"video_label:{cache_key}"
+
+    vcol1, vcol2 = st.columns(2)
+    with vcol1:
+        if st.button("Create Free Summary Video (.mp4)", type="primary", key="btn_free_video"):
+            with st.spinner("Rendering local 3-slide case study video..."):
+                try:
+                    st.session_state[video_state_key] = render_free_summary_video(
+                        brief, aspect_ratio=aspect_ratio
+                    )
+                    st.session_state[label_state_key] = "Free Summary Video"
+                except Exception as exc:
+                    st.error(f"Local video rendering failed: {exc}")
+    with vcol2:
+        if st.button("Generate AI Video with Google Veo (.mp4)", key="btn_veo_video"):
+            with st.spinner("Generating AI video with Google Veo (typically 30-90s)..."):
+                try:
+                    prompt_text = (edited_prompt or brief["veo_prompt"]).strip()
+                    st.session_state[video_state_key] = generate_veo_video(
+                        prompt_text, aspect_ratio=aspect_ratio
+                    )
+                    st.session_state[label_state_key] = "Google Veo AI Video"
+                except Exception as exc:
+                    st.error(
+                        f"Veo API call failed: {exc}. "
+                        "If your Gemini API key is on the free tier without Veo billing, "
+                        "use the Free Summary Video button or paste the prompt above into Google AI Studio."
+                    )
+
+    video_bytes = st.session_state.get(video_state_key)
+    if video_bytes:
+        st.markdown(f"**Preview: {st.session_state.get(label_state_key, 'Promo Video')}**")
+        st.video(video_bytes)
+        video_name = re.sub(
+            r"[^A-Za-z0-9._-]+",
+            "-",
+            document.get("filename", "case-study").rsplit(".", 1)[0],
+        )
+        st.download_button(
+            "Download Promo Video (.mp4)",
+            data=video_bytes,
+            file_name=f"{video_name}-promo.mp4",
+            mime="video/mp4",
+            key="dl_promo_video",
+        )
+
+
+def _render_result(result: dict[str, Any], cache_key: str) -> None:
     if result.get("errors") and not result.get("document"):
         for error in result["errors"]:
             st.error(error)
@@ -564,15 +710,24 @@ def _render_result(result: dict[str, Any]) -> None:
         f"Tokens: {usage['total_tokens']} ({usage['input_tokens']} in / {usage['output_tokens']} out)"
     )
 
-    tab_checklist, tab_keywords, tab_assets, tab_rewrites, tab_full_doc = st.tabs(
+    (
+        tab_checklist,
+        tab_keywords,
+        tab_assets,
+        tab_rewrites,
+        tab_full_doc,
+        tab_video,
+    ) = st.tabs(
         [
             "1. Checklist & Score",
             "2. Keywords, GEO & Competitors",
             "3. SEO Assets & JSON-LD",
             "4. Before → After Rewrites",
             "5. Full Optimized Case Study",
+            "6. Video Promo",
         ]
     )
+
     with tab_checklist:
         _render_checklist(baseline.get("checks", []))
         if enhancement.get("gap_analysis"):
@@ -593,60 +748,12 @@ def _render_result(result: dict[str, Any]) -> None:
         _render_readability_review(analysis)
 
     with tab_full_doc:
-        optimized = result.get("optimized_case_study") or build_optimized_case_study(
-            document, analysis, enhancement, baseline
+        _render_full_case_study(
+            result, document, analysis, enhancement, baseline, score
         )
-        st.subheader("Publish-Ready Optimized Case Study")
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Original Score", f"{optimized.get('before_score', score)}/100")
-        m2.metric(
-            "Optimized Score",
-            f"{optimized.get('after_score', score)}/100",
-            delta=f"{optimized.get('score_delta', 0):+d} pts",
-        )
-        m3.metric("Patched Sections", len(optimized.get("applied_rewrites", [])))
-        m4.metric("Optimized Word Count", optimized.get("word_count", 0))
 
-        unmatched = optimized.get("unmatched_rewrites", [])
-        if unmatched:
-            st.info(
-                f"{len(unmatched)} rewrite suggestion(s) could not be auto-matched verbatim "
-                "and remain available in Tab 4 for manual paste."
-            )
-
-        base_name = re.sub(
-            r"[^A-Za-z0-9._-]+",
-            "-",
-            document.get("filename", "case-study").rsplit(".", 1)[0],
-        )
-        dl_col1, dl_col2 = st.columns(2)
-        with dl_col1:
-            st.download_button(
-                "Download Publish-Ready Case Study (.md)",
-                data=optimized.get("publish_markdown", ""),
-                file_name=f"{base_name}-publish-ready.md",
-                mime="text/markdown",
-                type="primary",
-            )
-        with dl_col2:
-            docx_bytes = build_optimized_docx_bytes(optimized, enhancement)
-            st.download_button(
-                "Download Publish-Ready Case Study (.docx)",
-                data=docx_bytes,
-                file_name=f"{base_name}-publish-ready.docx",
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            )
-
-        view_mode = st.radio(
-            "Preview format",
-            ["Rendered Preview", "Raw Publish-Ready Markdown"],
-            horizontal=True,
-        )
-        if view_mode == "Rendered Preview":
-            with st.container(border=True):
-                st.markdown(optimized.get("clean_body_markdown", ""))
-        else:
-            st.code(optimized.get("publish_markdown", ""), language="markdown")
+    with tab_video:
+        _render_video_promo(document, analysis, enhancement, cache_key)
 
     if result.get("warnings"):
         with st.expander("Network and provider warnings"):
@@ -664,6 +771,7 @@ def _render_result(result: dict[str, Any]) -> None:
         data=report,
         file_name=f"{filename}-seo-audit.md",
         mime="text/markdown",
+        key="dl_audit_md",
     )
 
 
@@ -675,8 +783,8 @@ def main() -> None:
     )
     st.title("Case Study SEO Review Workspace")
     st.caption(
-        "Deterministic on-page analysis, compact LLM recommendations, and a "
-        "copy-ready change list. At most two LLM calls per run."
+        "Deterministic on-page analysis, compact LLM recommendations, full "
+        "optimized export, and promo video generation. At most two LLM calls per run."
     )
     uploaded = st.file_uploader(
         "Upload a case study",
@@ -685,7 +793,7 @@ def main() -> None:
     if uploaded:
         file_bytes = uploaded.getvalue()
         cache_key = _file_cache_key(uploaded.name, file_bytes)
-        if st.button("Analyze case study", type="primary"):
+        if st.button("Analyze case study", type="primary", key="analyze_btn"):
             with st.spinner("Parsing, checking, researching and preparing recommendations..."):
                 st.session_state["seo_result"] = seo_workflow.invoke(
                     {"filename": uploaded.name, "file_bytes": file_bytes}
@@ -693,7 +801,7 @@ def main() -> None:
                 st.session_state["seo_cache_key"] = cache_key
 
         if st.session_state.get("seo_cache_key") == cache_key and "seo_result" in st.session_state:
-            _render_result(st.session_state["seo_result"])
+            _render_result(st.session_state["seo_result"], cache_key)
 
 
 if __name__ == "__main__":
