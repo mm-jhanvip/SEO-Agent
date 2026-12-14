@@ -186,6 +186,13 @@ class RuntimeTests(unittest.TestCase):
             "flesch_reading_ease",
             invoke.call_args_list[0].args[2]["readability_signals"],
         )
+        self.assertIn("case_study_page_template", invoke.call_args_list[1].args[2])
+        self.assertIn(
+            "## 5. Final checks",
+            invoke.call_args_list[1].args[2]["case_study_page_template"],
+        )
+        self.assertIn("## 3. Add the case-study listing card", result["case_study_page_markdown"])
+        self.assertLessEqual(result["llm_calls"], 2)
         title_signals = invoke.call_args_list[0].args[2]["title_signals"]
         self.assertLessEqual(len(title_signals["trigger_queries"]), 8)
         self.assertIn("acme", title_signals["core_terms"])
@@ -229,7 +236,7 @@ class RuntimeTests(unittest.TestCase):
             analysis["ai_overview_keywords"]["alignment_results"][0]["verified"]
         )
         self.assertIn(
-            "40-60 word range",
+            "35-70 word",
             " ".join(analysis["ai_overview_keywords"]["alignment_results"][0]["issues"]),
         )
 

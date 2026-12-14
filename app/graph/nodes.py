@@ -13,7 +13,8 @@ from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 from app.prompts import ANALYZE_SYSTEM, ENHANCE_SYSTEM
-from app.schemas import Analysis, Enhancement
+from app.schemas import Analysis, CaseStudyPageContent, Enhancement
+from app.services.case_study_page import TEMPLATE_PATH, build_case_study_page_markdown
 from app.services.assembler import build_optimized_case_study
 from app.services.parser import candidate_facts, parse_document, slice_for_llm
 from app.services.scorer import bounded_copy, check_seo, fallback_seo_elements
@@ -348,6 +349,7 @@ def _fallback_recommendations(
         "internal_links": _sitemap_link_suggestions(analysis),
         "external_links": [],
         "rewritten_sections": [],
+        "case_study_page": CaseStudyPageContent().model_dump(),
         "score": baseline.get("quality_score", 0),
         "gap_analysis": gap_items,
         "fallback_reason": error,
@@ -549,9 +551,13 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             fallback_enhancement,
             baseline,
         )
+        case_study_page_markdown = build_case_study_page_markdown(
+            document, fallback_enhancement
+        )
         return {
             "enhancement": fallback_enhancement,
             "optimized_case_study": optimized_case_study,
+            "case_study_page_markdown": case_study_page_markdown,
             "llm_calls": state.get("llm_calls", 0),
             "recommendation_mode": "Rule-Based Fallback",
         }
@@ -576,6 +582,15 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             "warned": analysis.get("warned_items", [])[:10],
         },
         "available_internal_urls": sitemap_candidates,
+        "case_study_page_template": TEMPLATE_PATH.read_text(encoding="utf-8"),
+        "case_study_page_requirements": (
+            "Populate source-backed content fields for the template inventory: "
+            "client, industry, role/team, technologies, overview, challenge, solution, "
+            "results, features, approach, before/after, delivery phases, and listing summary. "
+            "For every populated field/item, quote an exact source_evidence excerpt from the "
+            "supplied document slices. Leave unsupported fields empty. Do not select or invent "
+            "a hero image or website route; those are resolved in the generated developer brief."
+        ),
         "competitors": _competitor_heading_lists(state),
     }
     try:
@@ -621,10 +636,12 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             result,
             baseline,
         )
+        case_study_page_markdown = build_case_study_page_markdown(document, result)
         provider = _setting("LLM_PROVIDER", "gemini").lower()
         return {
             "enhancement": result,
             "optimized_case_study": optimized_case_study,
+            "case_study_page_markdown": case_study_page_markdown,
             "llm_calls": calls + 1,
             "token_usage": total_usage,
             "recommendation_mode": f"{provider.title()} LLM",
@@ -646,9 +663,13 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             fallback_enhancement,
             baseline,
         )
+        case_study_page_markdown = build_case_study_page_markdown(
+            document, fallback_enhancement
+        )
         return {
             "enhancement": fallback_enhancement,
             "optimized_case_study": optimized_case_study,
+            "case_study_page_markdown": case_study_page_markdown,
             "llm_calls": calls + 1,
             "llm_error": error,
             "recommendation_mode": "Rule-Based Fallback",

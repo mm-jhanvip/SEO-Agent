@@ -49,6 +49,28 @@ class Rewrite(BaseModel):
     why: str = ""
 
 
+class SourcedText(BaseModel):
+    text: str = ""
+    source_evidence: str = ""
+
+
+class CaseStudyPageContent(BaseModel):
+    client: SourcedText = Field(default_factory=SourcedText)
+    industry: SourcedText = Field(default_factory=SourcedText)
+    role_team: SourcedText = Field(default_factory=SourcedText)
+    technologies: list[SourcedText] = Field(default_factory=list)
+    project_overview: SourcedText = Field(default_factory=SourcedText)
+    challenge: SourcedText = Field(default_factory=SourcedText)
+    solution: SourcedText = Field(default_factory=SourcedText)
+    results: list[SourcedText] = Field(default_factory=list)
+    features: list[SourcedText] = Field(default_factory=list)
+    approach: SourcedText = Field(default_factory=SourcedText)
+    before_state: SourcedText = Field(default_factory=SourcedText)
+    after_state: SourcedText = Field(default_factory=SourcedText)
+    delivery_phases: list[SourcedText] = Field(default_factory=list)
+    listing_summary: SourcedText = Field(default_factory=SourcedText)
+
+
 class Enhancement(BaseModel):
     meta_title: str = ""
     meta_description: str = ""
@@ -61,5 +83,6 @@ class Enhancement(BaseModel):
     external_links: list[str] = Field(default_factory=list)
     cta: str = ""
     rewritten_sections: list[Rewrite] = Field(default_factory=list)
+    case_study_page: CaseStudyPageContent = Field(default_factory=CaseStudyPageContent)
     score: int = 0
     gap_analysis: list[str] = Field(default_factory=list)

@@ -12,6 +12,7 @@ class SEOState(TypedDict, total=False):
     analysis: dict[str, Any]
     enhancement: dict[str, Any]
     optimized_case_study: dict[str, Any]
+    case_study_page_markdown: str
     warnings: list[str]
     errors: list[str]
     llm_calls: int

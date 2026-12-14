@@ -15,10 +15,10 @@ Build a lightweight, free-tool Python application that ingests uploaded case stu
 
 ## 3. Strict Token-Saving Rules (Mandatory)
 1. **Python Before LLM:** Compute word count, readability, heading hierarchy, meta/link checks, and baseline score in pure Python before invoking any LLM.
-2. **Input Slicing:** Never send full documents to an LLM. Send only: `headings` (max 15), `intro` (first 250 words), `tail` (last 200 words), `locked_facts`, compact title-derived signals, checklist findings, and top 3 competitor `H1`–`H3` lists.
+2. **Input Slicing:** Never send full source documents to an LLM. Send only: `headings` (max 15), `intro` (first 250 words), `tail` (last 200 words), `locked_facts`, compact title-derived signals, checklist findings, and top 3 competitor `H1`–`H3` lists. Call 2 also receives the bundled static page template as fixed implementation guidance.
 3. **Max 2 LLM Calls per Run:**
    - **Call 1 (`analyze_node`):** Extract `locked_facts` (numbers, metrics, tools, outcomes), classify search intent, cluster primary/secondary/long-tail keywords, list failed/warned SEO checklist items, review readability, and generate title-derived Google AI Overview queries with source-alignment checks. Snippets are shown only when the LLM confirms query relevance and claim support, quotes evidence found in the source, and meets the 40-60 word requirement.
-   - **Call 2 (`enhance_node`):** Generate Meta Title, Meta Description, URL Slug, H1–H3 outline, FAQs, Image Alt Text, Internal/External Link suggestions, CTA, rewritten sections, and final 0–100 score.
+   - **Call 2 (`enhance_node`):** Generate Meta Title, Meta Description, URL Slug, H1–H3 outline, FAQs, Image Alt Text, Internal/External Link suggestions, CTA, rewritten sections, final 0–100 score, and source-evidenced static case-study page content using `app/templates/CASE_STUDY_PAGE_TEMPLATE.md`.
 4. **Compact JSON & Terse Prompts:** Use Pydantic `with_structured_output()` with short field names. Keep system prompts under 100 words.
 5. **Fact-Lock Guardrail:** Every metric, percentage, client name, and tool in `locked_facts` must remain 100% unchanged in rewritten copy.
 
@@ -31,10 +31,13 @@ seo-agent/
 │   └── sitemap_urls.txt
 └── app/
     ├── __init__.py
+    ├── templates/
+    │   └── CASE_STUDY_PAGE_TEMPLATE.md
     ├── prompts.py           # Short (<100 words) system prompts
     ├── schemas.py           # Pydantic models for LLM structured outputs
     ├── services/
     │   ├── __init__.py
+    │   ├── case_study_page.py # Evidence-checked static Next.js page brief
     │   ├── parser.py        # PDF, DOCX, MD, HTML extraction + slicing
     │   ├── seo_free.py      # Google Suggest + DuckDuckGo competitor H1-H3 scraper
     │   └── scorer.py        # Deterministic 0-60 baseline scorer & checklist checks
@@ -77,6 +80,13 @@ it generates metadata and an outline deterministically, displays the exact provi
 error, and avoids unsafely rewriting copy without complete locked facts. Long-sentence
 and dense-paragraph suggestions are enabled only after facts are extracted and are
 checked against those locked facts.
+
+The **Generate Case Study Page** action reuses the same workflow and Call 2; it does
+not add an LLM request. It downloads a developer brief following the bundled
+`CASE_STUDY_PAGE_TEMPLATE.md`, including the static route component, listing-card
+entry, route registration, and final checks. Source-derived fields are included only
+when the LLM's exact quoted evidence is found in the uploaded document. Unsupported
+fields and image paths remain blank for developer review.
 
 For Streamlit Community Cloud, deploy `streamlit_app.py` from the `main` branch and
 add `GEMINI_API_KEY`, `LLM_PROVIDER`, and `GEMINI_MODEL` in the app's Settings →

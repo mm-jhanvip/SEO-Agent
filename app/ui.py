@@ -588,6 +588,35 @@ def _render_full_case_study(
         st.code(optimized.get("publish_markdown", ""), language="markdown")
 
 
+def _render_static_page_generator(result: dict[str, Any]) -> None:
+    st.subheader("Static Case Study Page Generator")
+    st.caption(
+        "Creates a developer handoff from the bundled MagnusMinds template. "
+        "Source fields without verified evidence remain blank; verify paths and code before publishing."
+    )
+    if not result.get("case_study_page_requested"):
+        st.info("Click **Generate Case Study Page** above to prepare the downloadable implementation brief.")
+        return
+
+    markdown = str(result.get("case_study_page_markdown", "")).strip()
+    if not markdown:
+        st.error("The static page brief was not generated. Re-run generation and review any template error.")
+        return
+
+    slug = str(result.get("enhancement", {}).get("slug") or "case-study").strip()
+    filename = re.sub(r"[^A-Za-z0-9._-]+", "-", slug).strip("-") or "case-study"
+    st.download_button(
+        "Download Case Study Page Brief (.md)",
+        data=markdown,
+        file_name=f"{filename}-static-page.md",
+        mime="text/markdown",
+        type="primary",
+        key="dl_case_study_static_page",
+    )
+    with st.expander("Preview generated Markdown"):
+        st.code(markdown, language="markdown")
+
+
 def _render_video_promo(
     document: dict[str, Any],
     analysis: dict[str, Any],
@@ -744,6 +773,7 @@ def _render_result(result: dict[str, Any], cache_key: str) -> None:
         tab_rewrites,
         tab_full_doc,
         tab_video,
+        tab_static_page,
     ) = st.tabs(
         [
             "1. Checklist & Score",
@@ -752,6 +782,7 @@ def _render_result(result: dict[str, Any], cache_key: str) -> None:
             "4. Before → After Rewrites",
             "5. Full Optimized Case Study",
             "6. Video Promo",
+            "7. Static Page Generator",
         ]
     )
 
@@ -781,6 +812,9 @@ def _render_result(result: dict[str, Any], cache_key: str) -> None:
 
     with tab_video:
         _render_video_promo(document, analysis, enhancement, cache_key)
+
+    with tab_static_page:
+        _render_static_page_generator(result)
 
     if result.get("warnings"):
         with st.expander("Network and provider warnings"):
@@ -820,11 +854,22 @@ def main() -> None:
     if uploaded:
         file_bytes = uploaded.getvalue()
         cache_key = _file_cache_key(uploaded.name, file_bytes)
-        if st.button("Analyze case study", type="primary", key="analyze_btn"):
-            with st.spinner("Parsing, checking, researching and preparing recommendations..."):
+        analyze_col, generate_col = st.columns(2)
+        analyze_clicked = analyze_col.button(
+            "Analyze case study", key="analyze_btn"
+        )
+        generate_clicked = generate_col.button(
+            "Generate Case Study Page",
+            type="primary",
+            key="generate_case_study_page_btn",
+        )
+        if analyze_clicked or generate_clicked:
+            action = "Generating the static page brief" if generate_clicked else "Analyzing the case study"
+            with st.spinner(f"{action}; running the existing workflow (maximum two LLM calls)..."):
                 st.session_state["seo_result"] = seo_workflow.invoke(
                     {"filename": uploaded.name, "file_bytes": file_bytes}
                 )
+                st.session_state["seo_result"]["case_study_page_requested"] = generate_clicked
                 st.session_state["seo_cache_key"] = cache_key
 
         if st.session_state.get("seo_cache_key") == cache_key and "seo_result" in st.session_state:
