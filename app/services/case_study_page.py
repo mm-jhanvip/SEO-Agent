@@ -10,6 +10,198 @@ from typing import Any
 
 
 TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "CASE_STUDY_PAGE_TEMPLATE.md"
+TECH_LOGO_NAMES = frozenset(
+    name
+    for name in """
+asp.net
+asp.net core
+.net
+.net core
+c#
+mvc
+entity framework
+ef core
+blazor
+rest api
+openapi
+graphql
+sql server
+sql
+t-sql
+azure sql
+mongodb
+ssis
+azure data factory
+azure
+microsoft azure
+azure devops
+aws
+aws ec2
+aws lambda
+aws s3
+aws textract
+aws redshift
+aws load balancers
+ci/cd
+github actions
+github copilot
+git
+gitops
+react
+react.js
+react native
+angular
+vue
+vue.js
+typescript
+javascript
+html5
+html/css
+css
+css3
+sass
+bootstrap
+node.js
+powershell
+ionic
+firebase
+java
+oracle
+salesforce
+twilio
+windows services
+windows
+dynamics 365
+power bi
+microsoft fabric
+python
+flask
+ml/ai
+power apps
+powerapps
+power automate
+dataverse
+sharepoint
+excel
+ai builder
+m365
+seo
+technical seo
+social media
+ui/ux
+kotlin
+jetpack compose
+rxjs
+ngrx
+webassembly
+ansible
+chef
+puppet
+terraform
+jenkins
+docker
+kubernetes
+k8s
+prometheus
+grafana
+google ads
+tailwind
+apollo
+capacitor
+swift
+swiftui
+xcode
+express
+pyspark
+django
+fastapi
+pandas
+postman
+linkedin
+canva
+figma
+android
+meta ads
+google analytics
+analytics
+search console
+azure logic apps
+logic apps
+azure functions
+function apps
+azure sql database
+azure sql db
+microsoft teams adaptive cards
+microsoft teams
+teams
+claude ai
+claude
+claude code
+anthropic
+cursor
+openai codex
+openai
+gpt-4
+google antigravity
+model context protocol (mcp)
+mcp
+playwright mcp
+playwright
+outlook integration
+outlook
+dax
+power query
+ssas
+ssrs
+ssdt
+ms sql server
+onelake
+jquery
+postgresql
+google gemini
+ruby on rails
+flutter
+elasticsearch
+swagger
+new relic
+redis
+redis cache
+spacy
+jwt
+google tag manager
+okta sso
+okta
+paypal
+xero
+scss
+algolia
+razer
+microsoft dynamics 365
+iis server
+google captcha
+image compression
+hangfire
+websockets
+signalr
+rest apis
+.net core 8
+.net 6.0
+asp.net mvc
+asp.net mvc core
+aspx
+razor pages
+javascript es6
+angular 9
+microsoft power automate
+microsoft powerapps
+azure datastudio
+data lakehouse
+lakehouse
+medallion architecture
+delta lake
+""".splitlines()
+    if name
+)
 TECH_TAGS = {
     "net": (".net", "asp.net", "dotnet"),
     "sql": ("sql", "mysql", "postgresql"),
@@ -54,6 +246,16 @@ def _verified_list(values: Any, source: str) -> list[str]:
     if not isinstance(values, list):
         return []
     return list(dict.fromkeys(text for item in values if (text := _verified_text(item, source))))
+
+
+def _logo_coverage(technologies: list[str]) -> tuple[list[str], list[str]]:
+    matched = [
+        name for name in technologies if name.strip().casefold() in TECH_LOGO_NAMES
+    ]
+    unmatched = [
+        name for name in technologies if name.strip().casefold() not in TECH_LOGO_NAMES
+    ]
+    return matched, unmatched
 
 
 def _js(value: str) -> str:
@@ -138,7 +340,14 @@ def _listing_filters(technologies: list[str]) -> list[str]:
     ]
 
 
-def _source_fields(page: dict[str, Any], page_title: str, slug: str, meta_title: str, meta_description: str) -> str:
+def _source_fields(
+    page: dict[str, Any],
+    page_title: str,
+    slug: str,
+    meta_title: str,
+    meta_description: str,
+) -> str:
+    logo_matches, no_logo_match = _logo_coverage(page["technologies"])
     fields = [
         ("Page title", page_title),
         ("Route slug", slug),
@@ -149,6 +358,11 @@ def _source_fields(page: dict[str, Any], page_title: str, slug: str, meta_title:
         ("Role / team", page["role_team"]),
         ("Hero image (existing public path)", page["hero_image"]),
         ("Technologies", ", ".join(page["technologies"])),
+        ("Technologies with exact logo keys", ", ".join(logo_matches)),
+        (
+            "Technologies without exact logo keys (preserved; monogram fallback)",
+            ", ".join(no_logo_match),
+        ),
         ("Project overview", page["project_overview"]),
         ("Challenge", page["challenge"]),
         ("Solution / work performed", page["solution"]),
@@ -262,6 +476,9 @@ def build_case_study_page_markdown(
         "```tsx",
         component,
         "```",
+        "",
+        "Technology names matching the supplied logo-key catalog resolve to their exact website logos (case-insensitive). "
+        "Other source-verified names are retained and use the website's monogram fallback.",
         "",
         "The layout does not accept an FAQ prop. Use a custom page only if the approved design requires additional sections.",
         "",

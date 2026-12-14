@@ -1,4 +1,4 @@
-"""Streamlit workspace for SEO review, recommended copy, full assembly, and video promo."""
+"""Streamlit workspace for SEO review, recommendations, and case-study exports."""
 
 from __future__ import annotations
 
@@ -14,11 +14,6 @@ from app.graph.workflow import seo_workflow
 from app.services.assembler import build_optimized_case_study, build_optimized_docx_bytes
 from app.services.parser import SUPPORTED_EXTENSIONS
 from app.services.scorer import generate_json_ld
-from app.services.video_maker import (
-    build_case_study_video_brief,
-    generate_veo_video,
-    render_free_summary_video,
-)
 
 SEO_CATEGORIES = ("Content", "Metadata", "Structure", "Readability", "Links")
 
@@ -617,107 +612,6 @@ def _render_static_page_generator(result: dict[str, Any]) -> None:
         st.code(markdown, language="markdown")
 
 
-def _render_video_promo(
-    document: dict[str, Any],
-    analysis: dict[str, Any],
-    enhancement: dict[str, Any],
-    cache_key: str,
-) -> None:
-    st.subheader("Case Study Promo Video Generator")
-    st.caption(
-        "Renders a 24 FPS animated motion-graphic MP4 with neural voiceover locally for free, "
-        "or generates a cinematic clip via Google Veo."
-    )
-    brief = build_case_study_video_brief(document, analysis, enhancement)
-
-    opt_col1, opt_col2 = st.columns(2)
-    with opt_col1:
-        aspect_ratio = str(
-            st.radio(
-                "Aspect ratio",
-                ["16:9", "9:16"],
-                horizontal=True,
-                help="Use 16:9 for LinkedIn/YouTube or 9:16 for Reels/Shorts.",
-                key=f"video_aspect_{cache_key}",
-            )
-            or "16:9"
-        )
-    with opt_col2:
-        voice_choice = str(
-            st.selectbox(
-                "Voiceover narrator (100% Free Neural TTS)",
-                [
-                    "en-US-AndrewNeural",
-                    "en-US-AvaNeural",
-                    "en-US-BrianNeural",
-                    "en-GB-SoniaNeural",
-                    "None",
-                ],
-                key=f"video_voice_{cache_key}",
-            )
-            or "en-US-AndrewNeural"
-        )
-
-    with st.expander("Preview 4-scene storyboard & narration script"):
-        for idx, scene in enumerate(brief.get("scenes", []), start=1):
-            st.markdown(f"**Scene {idx} · {scene['badge']}:** {scene['title']}")
-            st.caption(f"Narration: {scene['narration']}")
-
-    edited_prompt = st.text_area(
-        "AI Video Prompt (for Google Veo)",
-        value=brief["veo_prompt"],
-        height=95,
-        key=f"video_prompt_{cache_key}",
-    )
-
-    video_state_key = f"video_bytes:{cache_key}"
-    label_state_key = f"video_label:{cache_key}"
-
-    vcol1, vcol2 = st.columns(2)
-    with vcol1:
-        if st.button("Create Animated Promo Video (.mp4)", type="primary", key="btn_free_video"):
-            with st.spinner("Synthesizing voiceover & rendering 24 FPS motion graphics..."):
-                try:
-                    mp4_bytes, note = render_free_summary_video(
-                        brief, aspect_ratio=aspect_ratio, voice=voice_choice
-                    )
-                    st.session_state[video_state_key] = mp4_bytes
-                    st.session_state[label_state_key] = f"Animated Promo Video ({note})"
-                except Exception as exc:
-                    st.error(f"Local video rendering failed: {exc}")
-    with vcol2:
-        if st.button("Generate AI Video with Google Veo (.mp4)", key="btn_veo_video"):
-            with st.spinner("Generating AI video with Google Veo (typically 30-90s)..."):
-                try:
-                    prompt_text = (edited_prompt or brief["veo_prompt"]).strip()
-                    st.session_state[video_state_key] = generate_veo_video(
-                        prompt_text, aspect_ratio=aspect_ratio
-                    )
-                    st.session_state[label_state_key] = "Google Veo AI Video"
-                except Exception as exc:
-                    st.error(
-                        f"Veo API call failed: {exc}. "
-                        "Use the Animated Promo Video button on the left for free narrated MP4s."
-                    )
-
-    video_bytes = st.session_state.get(video_state_key)
-    if video_bytes:
-        st.markdown(f"**Preview: {st.session_state.get(label_state_key, 'Promo Video')}**")
-        st.video(video_bytes)
-        video_name = re.sub(
-            r"[^A-Za-z0-9._-]+",
-            "-",
-            document.get("filename", "case-study").rsplit(".", 1)[0],
-        )
-        st.download_button(
-            "Download Promo Video (.mp4)",
-            data=video_bytes,
-            file_name=f"{video_name}-promo.mp4",
-            mime="video/mp4",
-            key="dl_promo_video",
-        )
-
-
 def _render_result(result: dict[str, Any], cache_key: str) -> None:
     if result.get("errors") and not result.get("document"):
         for error in result["errors"]:
@@ -772,7 +666,6 @@ def _render_result(result: dict[str, Any], cache_key: str) -> None:
         tab_assets,
         tab_rewrites,
         tab_full_doc,
-        tab_video,
         tab_static_page,
     ) = st.tabs(
         [
@@ -781,8 +674,7 @@ def _render_result(result: dict[str, Any], cache_key: str) -> None:
             "3. SEO Assets & JSON-LD",
             "4. Before → After Rewrites",
             "5. Full Optimized Case Study",
-            "6. Video Promo",
-            "7. Static Page Generator",
+            "6. Static Page Generator",
         ]
     )
 
@@ -809,9 +701,6 @@ def _render_result(result: dict[str, Any], cache_key: str) -> None:
         _render_full_case_study(
             result, document, analysis, enhancement, baseline, score
         )
-
-    with tab_video:
-        _render_video_promo(document, analysis, enhancement, cache_key)
 
     with tab_static_page:
         _render_static_page_generator(result)
@@ -845,7 +734,7 @@ def main() -> None:
     st.title("Case Study SEO Review Workspace")
     st.caption(
         "Deterministic on-page analysis, compact LLM recommendations, full "
-        "optimized export, and promo video generation. At most two LLM calls per run."
+        "optimized export, and static case-study page briefs. At most two LLM calls per run."
     )
     uploaded = st.file_uploader(
         "Upload a case study",

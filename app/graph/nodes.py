@@ -14,7 +14,11 @@ from dotenv import load_dotenv
 
 from app.prompts import ANALYZE_SYSTEM, ENHANCE_SYSTEM
 from app.schemas import Analysis, CaseStudyPageContent, Enhancement
-from app.services.case_study_page import TEMPLATE_PATH, build_case_study_page_markdown
+from app.services.case_study_page import (
+    TECH_LOGO_NAMES,
+    TEMPLATE_PATH,
+    build_case_study_page_markdown,
+)
 from app.services.assembler import build_optimized_case_study
 from app.services.parser import candidate_facts, parse_document, slice_for_llm
 from app.services.scorer import bounded_copy, check_seo, fallback_seo_elements
@@ -590,7 +594,10 @@ def enhance_node(state: dict[str, Any]) -> dict[str, Any]:
             "For every populated field/item, quote an exact source_evidence excerpt from the "
             "supplied document slices. Leave unsupported fields empty. Do not select or invent "
             "a hero image or website route; those are resolved in the generated developer brief."
+            " For technologies, use an exact name from the supplied website logo-key catalog "
+            "when the source clearly supports that name; otherwise preserve the source name."
         ),
+        "website_tech_logo_names": sorted(TECH_LOGO_NAMES),
         "competitors": _competitor_heading_lists(state),
     }
     try:

@@ -88,6 +88,10 @@ entry, route registration, and final checks. Source-derived fields are included 
 when the LLM's exact quoted evidence is found in the uploaded document. Unsupported
 fields and image paths remain blank for developer review.
 
+Technology names are checked against the website's `TECH_LOGOS` keys. Matching
+names use the available logos; source-verified names without a key are retained
+and use the website's monogram fallback.
+
 For Streamlit Community Cloud, deploy `streamlit_app.py` from the `main` branch and
 add `GEMINI_API_KEY`, `LLM_PROVIDER`, and `GEMINI_MODEL` in the app's Settings →
 Secrets. The application reads Cloud secrets first and falls back to local `.env`

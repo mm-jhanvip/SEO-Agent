@@ -5,6 +5,7 @@ from streamlit.testing.v1 import AppTest
 
 from app.services.case_study_page import (
     TEMPLATE_PATH,
+    _logo_coverage,
     build_case_study_page_markdown,
 )
 
@@ -13,12 +14,19 @@ ROOT = TEMPLATE_PATH.parents[2]
 SOURCE = (
     "Enterprise Analytics Modernization with Microsoft Fabric\n"
     "A not-for-profit group used Microsoft Fabric and Power BI.\n"
-    "The team unified KPI reporting with a Lakehouse.\n"
+    "The team unified KPI reporting with a Lakehouse using Azure Logic Apps "
+    "and HTML email templates.\n"
     "The approach used Bronze, Silver, and Gold layers."
 )
 
 
 class CaseStudyPageTests(unittest.TestCase):
+    def test_logo_names_match_case_insensitively_and_keep_unmatched_names(self):
+        self.assertEqual(
+            _logo_coverage(["Azure Logic Apps", "Custom integration"]),
+            (["Azure Logic Apps"], ["Custom integration"]),
+        )
+
     def test_template_has_all_required_sections(self):
         template = TEMPLATE_PATH.read_text(encoding="utf-8")
         for heading in (
@@ -61,6 +69,11 @@ class CaseStudyPageTests(unittest.TestCase):
                 "technologies": [
                     {"text": "Microsoft Fabric", "source_evidence": "Microsoft Fabric"},
                     {"text": "Power BI", "source_evidence": "Power BI"},
+                    {"text": "Azure Logic Apps", "source_evidence": "Azure Logic Apps"},
+                    {
+                        "text": "HTML email templates",
+                        "source_evidence": "HTML email templates",
+                    },
                     {"text": "ImaginaryDB", "source_evidence": "ImaginaryDB"},
                 ],
                 "project_overview": {
@@ -92,14 +105,32 @@ class CaseStudyPageTests(unittest.TestCase):
 
         markdown = build_case_study_page_markdown(document, enhancement)
 
-        self.assertIn("Page title: Enterprise Analytics Modernization with Microsoft Fabric", markdown)
+        self.assertIn(
+            "Page title: Enterprise Analytics Modernization with Microsoft Fabric",
+            markdown,
+        )
         self.assertIn("Route slug: enterprise-analytics-modernization", markdown)
-        self.assertIn('import PortfolioDetailLayout from "@/components/layout/PortfolioDetailLayout";', markdown)
+        self.assertIn(
+            'import PortfolioDetailLayout from "@/components/layout/PortfolioDetailLayout";',
+            markdown,
+        )
         self.assertIn('alternates: withMarkdownAlternate(PAGE_PATH)', markdown)
         self.assertIn('filters: ["msbi"]', markdown)
         self.assertNotIn("ImaginaryDB", markdown)
+        self.assertIn(
+            "Technologies with exact logo keys: Microsoft Fabric, Power BI, Azure Logic Apps",
+            markdown,
+        )
+        self.assertIn(
+            "Technologies without exact logo keys (preserved; monogram fallback): HTML email templates",
+            markdown,
+        )
+        self.assertIn('"HTML email templates"', markdown)
         self.assertNotIn("image={", markdown)
-        self.assertIn('image: "", // Select and verify an existing image under public/.', markdown)
+        self.assertIn(
+            'image: "", // Select and verify an existing image under public/.',
+            markdown,
+        )
         self.assertIn('section: "Case Studies"', markdown)
         self.assertIn(
             "- [ ] Confirm every image path exists under `public/`;", markdown

@@ -12,6 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 from app.graph.workflow import seo_workflow
 from app.schemas import Analysis, Enhancement, Rewrite
+from app.services.case_study_page import TECH_LOGO_NAMES
 from app.services.scorer import check_seo, fallback_seo_elements
 from app.services.seo_free import (
     extract_title_terms,
@@ -191,7 +192,16 @@ class RuntimeTests(unittest.TestCase):
             "## 5. Final checks",
             invoke.call_args_list[1].args[2]["case_study_page_template"],
         )
-        self.assertIn("## 3. Add the case-study listing card", result["case_study_page_markdown"])
+        logo_names = invoke.call_args_list[1].args[2]["website_tech_logo_names"]
+        self.assertIn("azure logic apps", logo_names)
+        self.assertIn("microsoft teams", logo_names)
+        self.assertEqual(
+            set(logo_names), TECH_LOGO_NAMES
+        )
+        self.assertIn(
+            "## 3. Add the case-study listing card",
+            result["case_study_page_markdown"],
+        )
         self.assertLessEqual(result["llm_calls"], 2)
         title_signals = invoke.call_args_list[0].args[2]["title_signals"]
         self.assertLessEqual(len(title_signals["trigger_queries"]), 8)
