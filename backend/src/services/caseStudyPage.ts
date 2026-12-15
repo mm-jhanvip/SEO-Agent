@@ -398,6 +398,281 @@ export function buildCaseStudyPageMarkdown(document: ParsedDocument, enhancement
   ].join("\n");
 }
 
+export type CaseStudyPagePreview = {
+  title: string;
+  slug: string;
+  meta_title: string;
+  meta_description: string;
+  client: string;
+  industry: string;
+  role_team: string;
+  technologies: string[];
+  overview: string;
+  overview_secondary: string;
+  challenge: string;
+  solution: string;
+  approach: string;
+  before_state: string;
+  after_state: string;
+  results: string[];
+  features: string[];
+  delivery_phases: string[];
+  listing_summary: string;
+  faqs: Array<{ question: string; answer: string }>;
+  cta: string;
+  fallback_sections: Array<{ heading: string; paragraphs: string[]; bullets: string[] }>;
+};
+
+function cleanPlain(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseBodySections(markdown: string): Array<{ heading: string; paragraphs: string[]; bullets: string[] }> {
+  const sections: Array<{ heading: string; paragraphs: string[]; bullets: string[] }> = [];
+  let current: { heading: string; paragraphs: string[]; bullets: string[] } | null = null;
+  const blocks = markdown.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    if (lines.length === 1 && /^#{1,3}\s+/.test(lines[0])) {
+      const heading = cleanPlain(lines[0].replace(/^#{1,3}\s+/, ""));
+      if (/^#\s+/.test(lines[0])) continue; // skip H1 title
+      current = { heading, paragraphs: [], bullets: [] };
+      sections.push(current);
+      continue;
+    }
+    if (!current) {
+      current = { heading: "Overview", paragraphs: [], bullets: [] };
+      sections.push(current);
+    }
+    if (lines.every((line) => /^(?:[-*•])\s+/.test(line))) {
+      current.bullets.push(...lines.map((line) => cleanPlain(line.replace(/^(?:[-*•])\s+/, ""))));
+    } else {
+      const joined = cleanPlain(lines.join(" "));
+      if (joined && !/^contents\s*:/i.test(joined)) {
+        current.paragraphs.push(joined);
+      }
+    }
+  }
+  return sections.filter((s) => s.paragraphs.length || s.bullets.length);
+}
+
+function extractLabeledValue(source: string, labels: string[]): string {
+  for (const label of labels) {
+    const pattern = new RegExp(`(?:^|[\\n•\\-*])\\s*${label}\\s*:\\s*([^\\n;]{2,90})`, "i");
+    const match = source.match(pattern);
+    if (match?.[1]?.trim()) {
+      return cleanPlain(match[1]).replace(/\.$/, "").trim();
+    }
+  }
+  return "";
+}
+
+const KNOWN_TECH_DISPLAY: Array<[RegExp, string]> = [
+  [/\bGoogle Gemini\b|\bGemini\b/i, "Google Gemini"],
+  [/\bFlask\b/i, "Flask"],
+  [/\bFastAPI\b/i, "FastAPI"],
+  [/\bDjango\b/i, "Django"],
+  [/\bOCR\b/, "OCR"],
+  [/\bC#/i, "C#"],
+  [/\bASP\.NET Core\b/i, "ASP.NET Core"],
+  [/\b\.NET Core\b/i, ".NET Core"],
+  [/\b\.NET Framework\b/i, ".NET Framework"],
+  [/(?:^|[\s,(/])\.NET(?=$|[\s,.)/])/i, ".NET"],
+  [/\bMicrosoft SQL Server\b|\bSQL Server\b/i, "SQL Server"],
+  [/\bT-SQL\b/i, "T-SQL"],
+  [/\bSSMS\b/i, "SSMS"],
+  [/\bPostgreSQL\b/i, "PostgreSQL"],
+  [/\bMongoDB\b/i, "MongoDB"],
+  [/\bRedis\b/i, "Redis"],
+  [/\bREST APIs?\b/i, "REST APIs"],
+  [/\bGraphQL\b/i, "GraphQL"],
+  [/\bAWS S3\b/i, "AWS S3"],
+  [/\bAmazon SQS\b|\bAWS SQS\b/i, "Amazon SQS"],
+  [/\bAWS Lambda\b/i, "AWS Lambda"],
+  [/\bMicrosoft Azure\b|\bAzure\b/i, "Microsoft Azure"],
+  [/\bDocker\b/i, "Docker"],
+  [/\bKubernetes\b/i, "Kubernetes"],
+  [/\bNext\.js\b/i, "Next.js"],
+  [/\bReact Native\b/i, "React Native"],
+  [/\bReact\b/i, "React"],
+  [/\bAngular\b/i, "Angular"],
+  [/\bTypeScript\b/i, "TypeScript"],
+  [/\bJavaScript\b/i, "JavaScript"],
+  [/\bNode\.js\b/i, "Node.js"],
+  [/\bPython\b/i, "Python"],
+  [/\bPower BI\b/i, "Power BI"],
+  [/\bETL\b/, "ETL"],
+];
+
+function extractVerifiedTechnologies(source: string): string[] {
+  const found: string[] = [];
+  for (const [regex, label] of KNOWN_TECH_DISPLAY) {
+    if (regex.test(source)) {
+      if (label === ".NET" && (found.includes(".NET Framework") || found.includes(".NET Core") || found.includes("ASP.NET Core"))) {
+        continue;
+      }
+      if (label === "React" && found.includes("React Native")) continue;
+      found.push(label);
+    }
+  }
+  return found.slice(0, 10);
+}
+
+function dedupeStrings(items: string[], max: number): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const cleaned = cleanPlain(raw).replace(/\.$/, "").trim();
+    if (!cleaned || cleaned.length < 4) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function extractSectionsNarrative(
+  sections: Array<{ heading: string; paragraphs: string[]; bullets: string[] }>,
+  metaDescription: string,
+) {
+  const overviewSecs = sections.filter((s) => /overview|about|summary|introduction|background/i.test(s.heading));
+  const challengeSecs = sections.filter((s) => /challenge|problem|pain|issue|bottleneck|cpu|slow/i.test(s.heading));
+  const solutionSecs = sections.filter((s) => /solution|approach|implementation|architecture|optimization|role|responsibilit/i.test(s.heading));
+  const featureSecs = sections.filter((s) => /capabilit|feature|deliverable|responsibilit|scope|what we built/i.test(s.heading));
+  const resultSecs = sections.filter((s) => /result|impact|outcome|benefit|metric|achievement/i.test(s.heading));
+
+  const overviewParas = [
+    ...overviewSecs.flatMap((s) => s.paragraphs),
+    ...(sections[0]?.paragraphs ?? []),
+  ].filter((p) => p.length >= 35 && !/^contents\s*:/i.test(p) && !/^meta\s+/i.test(p));
+  const uniqueOverviewParas = [...new Set(overviewParas)];
+  const overview = uniqueOverviewParas[0] || metaDescription;
+  const overviewSecondary = uniqueOverviewParas[1]
+    || sections.find((s) => /role|summary|impact/i.test(s.heading))?.paragraphs[0]
+    || "";
+
+  // Extract explicit "The problem:" and "The result:" lines across challenge sections
+  const problemStatements: string[] = [];
+  const approachStatements: string[] = [];
+  const resultStatements: string[] = [];
+
+  for (const sec of sections) {
+    for (const para of sec.paragraphs) {
+      if (/^the problem\s*:/i.test(para)) {
+        problemStatements.push(para.replace(/^the problem\s*:\s*/i, "").trim());
+      } else if (/^the result\s*:/i.test(para)) {
+        resultStatements.push(para.replace(/^the result\s*:\s*/i, "").trim());
+      }
+    }
+  }
+
+  let challenge = problemStatements.slice(0, 4).join(" ");
+  if (!challenge) {
+    const rawChallenge = challengeSecs
+      .flatMap((s) => s.paragraphs.filter((p) => !/^my approach\s*:/i.test(p) && !/^the result\s*:/i.test(p)))
+      .slice(0, 3);
+    challenge = rawChallenge.join(" ");
+  }
+
+  for (const sec of challengeSecs) {
+    if (sec.bullets.length) approachStatements.push(...sec.bullets.slice(0, 2));
+  }
+  let solution = solutionSecs
+    .filter((s) => !/challenge|problem|cpu|slow/i.test(s.heading))
+    .flatMap((s) => s.paragraphs.filter((p) => p.length >= 30))
+    .slice(0, 2)
+    .join(" ");
+  if (approachStatements.length) {
+    const summarySteps = approachStatements.slice(0, 4).map((s) => s.replace(/\.$/, "")).join(". ") + ".";
+    solution = solution ? `${solution} ${summarySteps}` : summarySteps;
+  }
+
+  const features = dedupeStrings(
+    featureSecs.flatMap((s) => s.bullets).filter((b) => !/^(?:project|industry|my role|main goals)\s*:/i.test(b)),
+    6,
+  );
+
+  const results = dedupeStrings(
+    [
+      ...resultSecs.flatMap((s) => s.bullets),
+      ...resultStatements,
+    ],
+    6,
+  );
+
+  return { overview, overviewSecondary, challenge, solution, features, results };
+}
+
+export function buildCaseStudyPagePreview(
+  document: ParsedDocument,
+  enhancement: Enhancement,
+  cleanBodyMarkdown = "",
+): CaseStudyPagePreview {
+  const content = verifiedPage(enhancement.case_study_page, document.text);
+  const sourceTitle = enhancement.h1_suggestion?.trim()
+    || document.headings.find((item) => item.level === "h1" && item.text.trim())?.text.trim()
+    || document.title.trim()
+    || document.filename.replace(/\.[^.]+$/, "");
+  const metaTitle = enhancement.meta_title || document.title || sourceTitle;
+  const metaDescription = enhancement.meta_description || document.meta_description || "";
+  const slug = slugify(enhancement.slug || document.url_slug || sourceTitle);
+  const faqs = enhancement.faqs.filter((item) => item.question.trim() && item.answer.trim());
+  const cta = enhancement.cta.trim();
+  const rawFallback = parseBodySections(cleanBodyMarkdown || document.text);
+  const fallbackSections = rawFallback.filter((sec) => {
+    const heading = sec.heading.toLowerCase();
+    if (faqs.length && (heading.includes("frequently asked question") || heading === "faq" || heading === "faqs" || sec.heading.endsWith("?"))) {
+      return false;
+    }
+    if (cta && (heading.includes("next steps") || heading.includes("call to action"))) {
+      return false;
+    }
+    return true;
+  });
+
+  const extracted = extractSectionsNarrative(fallbackSections, metaDescription);
+  const client = content.client || extractLabeledValue(document.text, ["Client", "Project", "Customer", "Company"]);
+  const industry = content.industry || extractLabeledValue(document.text, ["Industry", "Sector", "Domain"]);
+  const roleTeam = content.roleTeam || extractLabeledValue(document.text, ["My role", "Role", "Team"]);
+  const technologies = content.technologies.length ? content.technologies : extractVerifiedTechnologies(document.text);
+
+  return {
+    title: sourceTitle,
+    slug,
+    meta_title: metaTitle,
+    meta_description: metaDescription,
+    client,
+    industry,
+    role_team: roleTeam,
+    technologies,
+    overview: content.projectOverview || extracted.overview,
+    overview_secondary: extracted.overviewSecondary && extracted.overviewSecondary !== (content.projectOverview || extracted.overview)
+      ? extracted.overviewSecondary
+      : "",
+    challenge: content.challenge || extracted.challenge,
+    solution: content.solution || extracted.solution,
+    approach: content.approach,
+    before_state: content.beforeState,
+    after_state: content.afterState,
+    results: content.results.length ? content.results : extracted.results,
+    features: content.features.length ? content.features : extracted.features,
+    delivery_phases: content.deliveryPhases,
+    listing_summary: content.listingSummary || metaDescription,
+    faqs,
+    cta,
+    fallback_sections: fallbackSections,
+  };
+}
+
 export function emptyPageContent(): CaseStudyPageContent {
   const empty = (): SourcedText => ({ text: "", source_evidence: "" });
   return {

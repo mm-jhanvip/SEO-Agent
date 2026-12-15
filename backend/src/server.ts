@@ -5,7 +5,7 @@ import express from "express";
 import helmet from "helmet";
 import multer from "multer";
 import { rateLimit } from "express-rate-limit";
-import { authCookieMiddleware, createAuthRouter, isAuthorizedRequest } from "./auth.js";
+import { authCookieMiddleware, createAuthRouter } from "./auth.js";
 import { buildOptimizedDocx } from "./services/assembler.js";
 import { DocumentParseError } from "./services/parser.js";
 import { analyzeCaseStudy } from "./services/pipeline.js";
@@ -24,7 +24,7 @@ app.use(helmet({
   frameguard: false,
 }));
 app.use(authCookieMiddleware());
-app.use(express.json({ limit: "3mb" }));
+app.use(express.json({ limit: "30mb" }));
 
 app.get("/api/health", (_request, response) => response.json({ status: "ok" }));
 app.use("/api/auth", createAuthRouter());
@@ -35,23 +35,37 @@ const upload = multer({
 });
 const analyzeLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 20,
+  limit: Number(process.env.ANALYZE_RATE_LIMIT) || 60,
   standardHeaders: "draft-7",
   legacyHeaders: false,
 });
 
-app.post("/api/analyze", analyzeLimit, upload.single("file"), async (request, response) => {
-  const generateCaseStudyPage = request.body?.generateCaseStudyPage === "true";
-  if (generateCaseStudyPage && !isAuthorizedRequest(request)) {
-    response.status(403).json({ error: "Your Google account is not authorized to generate case study pages." });
+function maybeMultipartUpload(request: express.Request, response: express.Response, next: express.NextFunction) {
+  if (request.is("multipart/form-data")) {
+    upload.single("file")(request, response, next);
     return;
   }
-  if (!request.file) {
+  next();
+}
+
+app.post("/api/analyze", analyzeLimit, maybeMultipartUpload, async (request, response) => {
+  const generateCaseStudyPage = request.body?.generateCaseStudyPage === "true" || request.body?.generateCaseStudyPage === true;
+  let originalname = request.file?.originalname ?? "";
+  let fileBuffer: Buffer | null = request.file?.buffer ?? null;
+  if (!fileBuffer && request.body && typeof request.body.filename === "string" && typeof request.body.contentBase64 === "string") {
+    originalname = request.body.filename;
+    fileBuffer = Buffer.from(request.body.contentBase64, "base64");
+    if (fileBuffer.length > 20 * 1024 * 1024) {
+      response.status(413).json({ error: "The upload exceeds the 20 MB limit.", stage: "upload" });
+      return;
+    }
+  }
+  if (!fileBuffer || !originalname) {
     response.status(400).json({ error: "Upload one supported case-study document.", stage: "file-validation" });
     return;
   }
   try {
-    const result = await analyzeCaseStudy(request.file.originalname, request.file.buffer, { generateCaseStudyPage });
+    const result = await analyzeCaseStudy(originalname, fileBuffer, { generateCaseStudyPage });
     response.json(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown analysis error.";
@@ -81,12 +95,15 @@ app.post("/api/export/docx", async (request, response) => {
     return;
   }
   try {
+    const slugRaw = (enhancement as { slug: string }).slug;
+    const safeSlug = slugRaw.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 70) || "optimized-case-study";
     const buffer = await buildOptimizedDocx(
-      optimized as { clean_body_markdown: string },
+      optimized as { clean_body_markdown: string; score_projection?: Record<string, unknown> },
       enhancement as { meta_title: string; meta_description: string; slug: string },
     );
     response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-    response.setHeader("Content-Disposition", 'attachment; filename="optimized-case-study.docx"');
+    response.setHeader("Content-Disposition", `attachment; filename="${safeSlug}-optimized.docx"`);
+    response.setHeader("Content-Length", String(buffer.length));
     response.send(buffer);
   } catch (error) {
     console.error("DOCX export failed:", error instanceof Error ? error.message : "unknown error");
@@ -121,6 +138,14 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
   }
   console.error("Unhandled request error:", error instanceof Error ? error.message : "unknown error");
   response.status(500).json({ error: "The request could not be completed. Check the server logs.", stage: "request" });
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason instanceof Error ? reason.message : reason);
+});
+
+process.on("uncaughtException", (error) => {
+  console.error("Uncaught exception:", error.message);
 });
 
 app.listen(port, "0.0.0.0", () => {

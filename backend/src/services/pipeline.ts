@@ -4,13 +4,13 @@ import type {
   Analysis, Enhancement, ModelScoreBreakdown, ParsedDocument, ResearchResult, SeoBaseline, TokenUsage,
 } from "../types.js";
 import { buildOptimizedCaseStudy } from "./assembler.js";
-import { buildCaseStudyPageMarkdown, emptyPageContent, pageTemplateForPrompt, TECH_LOGO_NAMES } from "./caseStudyPage.js";
+import { buildCaseStudyPageMarkdown, buildCaseStudyPagePreview, emptyPageContent, pageTemplateForPrompt, TECH_LOGO_NAMES } from "./caseStudyPage.js";
 import { LlmCallBudget } from "./callBudget.js";
 import { callStructured } from "./llm.js";
 import { candidateFacts, parseDocument, sliceForLlm } from "./parser.js";
 import { ANALYZE_SYSTEM, ENHANCE_SYSTEM, SEO_SCORE_RUBRIC } from "../prompts.js";
 import { research, sitemapSuggestions } from "./research.js";
-import { boundedCopy, checkSeo, fallbackSeoElements } from "./scorer.js";
+import { boundedCopy, checkSeo, computeRubricFacts, fallbackSeoElements } from "./scorer.js";
 
 type Usage = TokenUsage;
 type AnalyzeOptions = { generateCaseStudyPage: boolean };
@@ -30,6 +30,40 @@ function emptyUsage(): Usage {
 export function overallModelScore(scoreBreakdown: ModelScoreBreakdown): number {
   const categoryScores = Object.values(scoreBreakdown).map(({ score }) => score);
   return Math.round(categoryScores.reduce((total, score) => total + score, 0) / categoryScores.length);
+}
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function calibrateScoreBreakdown(
+  breakdown: ModelScoreBreakdown,
+  facts: ReturnType<typeof computeRubricFacts>,
+): ModelScoreBreakdown {
+  return {
+    meta_tags: {
+      ...breakdown.meta_tags,
+      score: clampInt(breakdown.meta_tags.score, facts.meta.deterministic_points, facts.meta.max_score),
+    },
+    links: {
+      ...breakdown.links,
+      score: facts.links.neutral_pdf_without_links
+        ? 50
+        : clampInt(breakdown.links.score, facts.links.deterministic_points, facts.links.max_score),
+    },
+    readability: {
+      ...breakdown.readability,
+      score: facts.readability.exact_score,
+    },
+    content_quality: {
+      ...breakdown.content_quality,
+      score: clampInt(breakdown.content_quality.score, facts.content_quality.deterministic_points, facts.content_quality.max_score),
+    },
+    content_structure: {
+      ...breakdown.content_structure,
+      score: facts.content_structure.exact_score,
+    },
+  };
 }
 
 function readSitemap(): string[] {
@@ -245,6 +279,7 @@ export async function analyzeCaseStudy(filename: string, fileData: Buffer, optio
     enhancement = fallbackEnhancement(document, analysis, baseline, researchResult, analysisError);
   } else {
     const sitemapCandidates = sitemapSuggestions(analysis, sitemapUrls, 8);
+    const rubricFacts = computeRubricFacts(document, baseline);
     const enhancementPayload: Record<string, unknown> = {
       ...sliceForLlm(document, analysis.locked_facts),
       intent: analysis.intent,
@@ -275,6 +310,7 @@ export async function analyzeCaseStudy(filename: string, fileData: Buffer, optio
         headings: document.headings,
         readability_score: baseline.readability,
         signals: baseline.signals,
+        rubric_facts: rubricFacts,
         locked_facts: analysis.locked_facts,
         checks: baseline.checks.map(({ item, category, status, location, current, action }) => ({
           item, category, status, location, current, action,
@@ -294,9 +330,11 @@ export async function analyzeCaseStudy(filename: string, fileData: Buffer, optio
     try {
       const generated = await call<Enhancement>("enhancement", ENHANCE_SYSTEM, enhancementPayload);
       if (!generated.score_breakdown) throw new Error("The model did not return all five SEO category scores.");
+      const calibratedBreakdown = calibrateScoreBreakdown(generated.score_breakdown, rubricFacts);
       enhancement = fillMissingRecommendations({
         ...generated,
-        score: overallModelScore(generated.score_breakdown),
+        score_breakdown: calibratedBreakdown,
+        score: overallModelScore(calibratedBreakdown),
       }, fallbackEnhancement(document, analysis, baseline, researchResult, ""));
       const filtered = filterSafeRewrites(enhancement.rewritten_sections, analysis.locked_facts);
       enhancement.rewritten_sections = filtered.safe;
@@ -314,10 +352,13 @@ export async function analyzeCaseStudy(filename: string, fileData: Buffer, optio
   }
 
   if (!options.generateCaseStudyPage) enhancement.case_study_page = emptyPageContent();
-  const optimized = buildOptimizedCaseStudy(document, enhancement);
+  const optimized = buildOptimizedCaseStudy(document, enhancement, baseline);
   const caseStudyPageMarkdown = options.generateCaseStudyPage
     ? buildCaseStudyPageMarkdown(document, enhancement)
     : "";
+  const caseStudyPagePreview = options.generateCaseStudyPage
+    ? buildCaseStudyPagePreview(document, enhancement, optimized.clean_body_markdown)
+    : null;
   return {
     document,
     baseline,
@@ -326,6 +367,7 @@ export async function analyzeCaseStudy(filename: string, fileData: Buffer, optio
     enhancement,
     optimized_case_study: optimized,
     case_study_page_markdown: caseStudyPageMarkdown,
+    case_study_page_preview: caseStudyPagePreview,
     warnings: [...new Set(warnings)],
     errors: [],
     llm_calls: Math.min(callBudget.calls, 2),

@@ -1,6 +1,38 @@
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
-import type { Enhancement, ParsedDocument } from "../types.js";
-import { generateJsonLd } from "./scorer.js";
+import {
+  BorderStyle,
+  Document,
+  ExternalHyperlink,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from "docx";
+import type { Enhancement, ModelScoreBreakdown, ParsedDocument, SeoBaseline } from "../types.js";
+import { checkSeo, generateJsonLd } from "./scorer.js";
+
+export type CategoryProjection = {
+  key: keyof ModelScoreBreakdown;
+  label: string;
+  current: number;
+  projected: number;
+  delta: number;
+  reason: string;
+};
+
+export type ScoreProjection = {
+  overall_current: number;
+  overall_projected: number;
+  overall_delta: number;
+  categories: CategoryProjection[];
+  remaining_opportunities: string[];
+};
+
+const BULLET_PREFIX_RE = /^(?:[•▪◦‣●○■□◆◇►▶]|[-*–—])\s+/;
 
 function applyRewrite(body: string, before: string, after: string): { body: string; matched: boolean } {
   const original = before.trim();
@@ -20,28 +52,272 @@ function applyRewrite(body: string, before: string, after: string): { body: stri
   };
 }
 
+function normalizeBulletsInBlock(block: string): string {
+  const lines = block.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length && lines.every((line) => BULLET_PREFIX_RE.test(line))) {
+    return lines.map((line) => `- ${line.replace(BULLET_PREFIX_RE, "").trim()}`).join("\n");
+  }
+  return block;
+}
+
 function restoreHeadings(text: string, headings: ParsedDocument["headings"], h1Suggestion: string): string {
   const headingMap = new Map(headings.map((item) => [item.text.toLowerCase(), Number(item.level.slice(1))]));
-  const hasH1 = headings.some((item) => item.level === "h1");
-  const blocks = text.split(/\n\s*\n/).map((item) => item.trim()).filter(Boolean).map((block) => {
-    const plain = block.replace(/^#{1,6}\s+/, "").trim();
-    const level = headingMap.get(plain.toLowerCase());
-    if (!level) return block;
-    return `#`.repeat(level === 1 && h1Suggestion ? 1 : level) + ` ${level === 1 && h1Suggestion ? h1Suggestion.trim() : plain}`;
-  });
+  let sawH1 = false;
+  let lastLevel = 1;
+
+  const blocks = text
+    .split(/\n\s*\n/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((block) => {
+      const normalized = normalizeBulletsInBlock(block);
+      if (normalized.startsWith("- ")) return normalized;
+      const plain = normalized.replace(/^#{1,6}\s+/, "").trim();
+      const rawLevel = headingMap.get(plain.toLowerCase());
+      if (!rawLevel) return normalized;
+
+      let level = rawLevel;
+      if (level === 1) {
+        if (!sawH1) {
+          sawH1 = true;
+          lastLevel = 1;
+          return `# ${h1Suggestion.trim() || plain}`;
+        }
+        level = 2;
+      } else if (!sawH1) {
+        level = 2;
+      }
+      if (level > lastLevel + 1) level = lastLevel + 1;
+      lastLevel = level;
+      return `${"#".repeat(level)} ${plain}`;
+    });
+
   let assembled = blocks.join("\n\n");
-  if (!hasH1 && h1Suggestion.trim()) assembled = `# ${h1Suggestion.trim()}\n\n${assembled}`.trim();
+  if (!sawH1 && h1Suggestion.trim()) {
+    assembled = `# ${h1Suggestion.trim()}\n\n${assembled}`.trim();
+  }
   return assembled;
 }
 
 function extractUrls(items: string[]): string[] {
-  const matches = items.flatMap((item) => item.match(/https?:\/\/\S+|\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]+/g) ?? []);
+  const matches = items.flatMap((item) => item.match(/https?:\/\/\S+|\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]+/g) ?? []);
   return [...new Set(matches.map((item) => item.replace(/[.,);]+$/, "")))];
+}
+
+function clampScore(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function rubricMetaScore(doc: ParsedDocument): number {
+  let score = 0;
+  const title = doc.title.trim();
+  if (title) {
+    score += 15; // presence
+    score += 20; // relevance assumed for source/generated title
+    if (title.length >= 50 && title.length <= 60) score += 15;
+    else if (title.length >= 35 && title.length <= 70) score += 8;
+  }
+  const desc = doc.meta_description.trim();
+  if (desc) {
+    score += 15; // presence
+    score += 20; // relevance
+    if (desc.length >= 140 && desc.length <= 160) score += 15;
+    else if (desc.length >= 110 && desc.length <= 180) score += 8;
+  }
+  return clampScore(score);
+}
+
+function rubricLinksScore(doc: ParsedDocument): number {
+  const count = doc.links.length;
+  if (!count) return doc.filename.toLowerCase().endsWith(".pdf") ? 50 : 0;
+  const countPts = count >= 3 ? 40 : 20;
+  const hasRelative = doc.links.some((link) => link.startsWith("/") && !link.startsWith("//"));
+  const hasAbsolute = doc.links.some((link) => /^https?:\/\//i.test(link));
+  const typePts = hasRelative && hasAbsolute ? 30 : (hasRelative || hasAbsolute ? 15 : 0);
+  const relevancePts = count >= 3 ? 30 : 20;
+  return clampScore(countPts + typePts + relevancePts);
+}
+
+function rubricReadabilityScore(baseline: SeoBaseline): number {
+  const flesch = baseline.readability;
+  const fleschPts = flesch === null ? 20
+    : flesch >= 60 ? 40
+    : flesch >= 50 ? 35
+    : flesch >= 40 ? 25
+    : flesch >= 30 ? 15 : 0;
+  const sentenceRatio = baseline.signals.sentence_count
+    ? baseline.signals.long_sentence_count / baseline.signals.sentence_count
+    : 1;
+  const sentencePts = baseline.signals.sentence_count === 0 ? 0
+    : sentenceRatio === 0 ? 30
+    : sentenceRatio <= 0.1 ? 20
+    : sentenceRatio <= 0.25 ? 10 : 0;
+  const hasMinParagraphs = baseline.signals.paragraph_count >= 3;
+  const noLongParagraphs = baseline.signals.long_paragraph_count === 0;
+  const paragraphPts = hasMinParagraphs && noLongParagraphs ? 30
+    : (hasMinParagraphs || noLongParagraphs ? 15 : 0);
+  return clampScore(fleschPts + sentencePts + paragraphPts);
+}
+
+function rubricContentQualityScore(doc: ParsedDocument, baseline: SeoBaseline): number {
+  const wordPts = doc.word_count >= 300 ? 20
+    : doc.word_count >= 200 ? 15
+    : doc.word_count >= 100 ? 8 : 0;
+  const factsCount = baseline.signals.numeric_facts.length;
+  const factsPts = factsCount >= 2 ? 20 : factsCount === 1 ? 10 : 0;
+  const lower = doc.text.toLowerCase();
+  const hasChallenge = /challenge|problem|issue|bottleneck|pain point/.test(lower);
+  const hasApproach = /solution|approach|method|implement|migrated|architecture|built/.test(lower);
+  const hasOutcome = /result|impact|outcome|improv|reduc|increas|faster|stable/.test(lower);
+  const coveragePts = (hasChallenge ? 20 : 10) + (hasApproach ? 20 : 10) + (hasOutcome ? 20 : 10);
+  return clampScore(wordPts + factsPts + coveragePts);
+}
+
+function rubricStructureScore(baseline: SeoBaseline): number {
+  const h1Pts = baseline.signals.h1_count === 1 ? 40 : 0;
+  const headingPts = baseline.signals.heading_count >= 2 ? 30 : 0;
+  const hierarchyPts = baseline.signals.heading_hierarchy_valid ? 30 : 0;
+  return clampScore(h1Pts + headingPts + hierarchyPts);
+}
+
+export function computeScoreProjection(
+  originalDoc: ParsedDocument,
+  originalBaseline: SeoBaseline,
+  optimizedDoc: ParsedDocument,
+  optimizedBaseline: SeoBaseline,
+  enhancement: Enhancement,
+  appliedRewritesCount: number,
+  addedFaqsCount: number,
+): ScoreProjection {
+  const breakdown = enhancement.score_breakdown;
+
+  const origMeta = rubricMetaScore(originalDoc);
+  const optMeta = rubricMetaScore(optimizedDoc);
+  const metaCurrent = breakdown?.meta_tags.score ?? origMeta;
+  const metaProjected = clampScore(Math.max(metaCurrent, metaCurrent + Math.max(0, optMeta - origMeta), optMeta >= 95 ? 100 : optMeta));
+
+  const origLinks = rubricLinksScore(originalDoc);
+  const optLinks = rubricLinksScore(optimizedDoc);
+  const linksCurrent = breakdown?.links.score ?? origLinks;
+  const linksProjected = clampScore(Math.max(linksCurrent, linksCurrent + Math.max(0, optLinks - origLinks)));
+
+  const origRead = rubricReadabilityScore(originalBaseline);
+  const optRead = rubricReadabilityScore(optimizedBaseline);
+  const readCurrent = breakdown?.readability.score ?? origRead;
+  const readBonus = appliedRewritesCount > 0 ? Math.min(8, appliedRewritesCount * 3) : 0;
+  const readProjected = clampScore(Math.max(readCurrent, readCurrent + Math.max(0, optRead - origRead) + readBonus));
+
+  const origQuality = rubricContentQualityScore(originalDoc, originalBaseline);
+  const optQuality = rubricContentQualityScore(optimizedDoc, optimizedBaseline);
+  const qualityCurrent = breakdown?.content_quality.score ?? origQuality;
+  const depthBonus = (addedFaqsCount > 0 ? 5 : 0) + (appliedRewritesCount > 0 ? 5 : 0);
+  const maxQualityCap = optimizedBaseline.signals.numeric_facts.length >= 2 ? 100
+    : optimizedBaseline.signals.numeric_facts.length === 1 ? 90 : 80;
+  const qualityProjected = clampScore(Math.min(maxQualityCap, Math.max(qualityCurrent, qualityCurrent + Math.max(0, optQuality - origQuality) + depthBonus)));
+
+  const origStruct = rubricStructureScore(originalBaseline);
+  const optStruct = rubricStructureScore(optimizedBaseline);
+  const structCurrent = breakdown?.content_structure.score ?? origStruct;
+  const structProjected = clampScore(Math.max(structCurrent, structCurrent + Math.max(0, optStruct - origStruct)));
+
+  const categories: CategoryProjection[] = [
+    {
+      key: "meta_tags",
+      label: "Meta Tags",
+      current: metaCurrent,
+      projected: metaProjected,
+      delta: metaProjected - metaCurrent,
+      reason: metaProjected > metaCurrent
+        ? `Optimized meta title (${optimizedDoc.title.length} chars) and description (${optimizedDoc.meta_description.length} chars) now fit target lengths.`
+        : "Meta title and description already meet SEO length and relevance targets.",
+    },
+    {
+      key: "links",
+      label: "Links",
+      current: linksCurrent,
+      projected: linksProjected,
+      delta: linksProjected - linksCurrent,
+      reason: linksProjected > linksCurrent
+        ? `Added verified internal/related links (${optimizedDoc.links.length} total links in the optimized copy).`
+        : optimizedDoc.links.length >= 3
+          ? `Retained ${optimizedDoc.links.length} verified links in the optimized document.`
+          : "Add 2–3 relevant internal page links to boost this category further.",
+    },
+    {
+      key: "readability",
+      label: "Readability",
+      current: readCurrent,
+      projected: readProjected,
+      delta: readProjected - readCurrent,
+      reason: readProjected > readCurrent
+        ? `Improved scannability with normalized bullet lists${appliedRewritesCount ? ` and ${appliedRewritesCount} clearer rewrite(s)` : ""}.`
+        : "Sentence length, Flesch score, and paragraph structure are already strong.",
+    },
+    {
+      key: "content_quality",
+      label: "Content Quality",
+      current: qualityCurrent,
+      projected: qualityProjected,
+      delta: qualityProjected - qualityCurrent,
+      reason: qualityProjected > qualityCurrent
+        ? `Strengthened depth with${addedFaqsCount ? ` ${addedFaqsCount} FAQ(s)` : ""}${addedFaqsCount && appliedRewritesCount ? " and" : ""}${appliedRewritesCount ? ` ${appliedRewritesCount} targeted rewrite(s)` : ""} while keeping all source facts intact.`
+        : optimizedBaseline.signals.numeric_facts.length < 2
+          ? "We never invent metrics; add 2+ verified numeric outcomes from your project to gain up to +20 pts here."
+          : "Source depth and quantified outcomes are preserved.",
+    },
+    {
+      key: "content_structure",
+      label: "Content Structure",
+      current: structCurrent,
+      projected: structProjected,
+      delta: structProjected - structCurrent,
+      reason: structProjected > structCurrent
+        ? "Normalized a single H1 and sequential H2/H3 heading hierarchy."
+        : "Heading hierarchy (single H1 and sequential H2/H3 sections) is already optimal.",
+    },
+  ];
+
+  const overallCurrent = Math.round(categories.reduce((sum, item) => sum + item.current, 0) / categories.length);
+  const overallProjected = Math.round(categories.reduce((sum, item) => sum + item.projected, 0) / categories.length);
+
+  const remainingOpportunities: string[] = [];
+  if (optimizedBaseline.signals.numeric_facts.length < 2) {
+    const needed = 2 - optimizedBaseline.signals.numeric_facts.length;
+    remainingOpportunities.push(
+      `Add ${needed} more verified numeric metric${needed > 1 ? "s" : ""} (e.g., % CPU reduction, query latency drop, or cost savings) to unlock up to +${needed * 10} pts in Content Quality (+${Math.round((needed * 10) / 5)} overall).`,
+    );
+  }
+  const hasInternal = optimizedDoc.links.some((link) => link.startsWith("/") && !link.startsWith("//"));
+  const hasExternal = optimizedDoc.links.some((link) => /^https?:\/\//i.test(link));
+  if (!hasInternal && linksProjected < 100) {
+    remainingOpportunities.push(
+      "Add 1–3 internal links to your own pages (e.g., /services/sql-optimization, /case-studies, or /contact) to earn +15 pts for internal/external link balance (+3 overall).",
+    );
+  }
+  if (!hasExternal && linksProjected < 100) {
+    remainingOpportunities.push(
+      "Add 1–2 authoritative external links (e.g., official platform docs like learn.microsoft.com, AWS docs, or the client/partner site) to boost external link coverage.",
+    );
+  }
+  if (optimizedDoc.word_count < 300) {
+    remainingOpportunities.push(
+      `Expand the case study with ${300 - optimizedDoc.word_count}+ more words of verified project context to reach the 300-word benchmark.`,
+    );
+  }
+
+  return {
+    overall_current: overallCurrent,
+    overall_projected: overallProjected,
+    overall_delta: overallProjected - overallCurrent,
+    categories,
+    remaining_opportunities: remainingOpportunities,
+  };
 }
 
 export function buildOptimizedCaseStudy(
   document: ParsedDocument,
   enhancement: Enhancement,
+  originalBaseline?: SeoBaseline,
 ) {
   let body = document.text.trim();
   const applied: Array<{ location: string; before: string; after: string }> = [];
@@ -56,21 +332,45 @@ export function buildOptimizedCaseStudy(
     };
     (result.matched ? applied : unmatched).push(item);
   }
+
   let markdownBody = restoreHeadings(body, document.headings, enhancement.h1_suggestion);
-  const faqs = enhancement.faqs.filter((faq) => faq.question.trim() && faq.answer.trim());
+  const appliedChanges: string[] = [];
+  if (enhancement.meta_title) appliedChanges.push(`Optimized meta title (${enhancement.meta_title.length} chars)`);
+  if (enhancement.meta_description) appliedChanges.push(`Optimized meta description (${enhancement.meta_description.length} chars)`);
+  if (enhancement.slug) appliedChanges.push(`Set SEO URL slug (/${enhancement.slug})`);
+  if (enhancement.h1_suggestion) appliedChanges.push("Aligned single H1 and sequential H2/H3 heading hierarchy");
+  if (applied.length) appliedChanges.push(`Applied ${applied.length} fact-checked section rewrite${applied.length > 1 ? "s" : ""}`);
+
+  const lowerBody = markdownBody.toLowerCase();
+  const faqs = enhancement.faqs.filter((faq) => {
+    const q = faq.question.trim();
+    const a = faq.answer.trim();
+    return Boolean(q && a && !lowerBody.includes(q.toLowerCase()));
+  });
   if (faqs.length) {
-    markdownBody += `\n\n## Frequently Asked Questions\n\n${faqs.map((faq) => `### ${faq.question.trim()}\n\n${faq.answer.trim()}`).join("\n\n")}`;
+    const hasFaqHeading = /^##\s+frequently asked questions\b/im.test(markdownBody);
+    const faqHeading = hasFaqHeading ? "## Additional Frequently Asked Questions" : "## Frequently Asked Questions";
+    markdownBody += `\n\n${faqHeading}\n\n${faqs.map((faq) => `### ${faq.question.trim()}\n\n${faq.answer.trim()}`).join("\n\n")}`;
+    appliedChanges.push(`Added ${faqs.length} GEO-ready FAQ item${faqs.length > 1 ? "s" : ""}`);
   }
-  if (enhancement.internal_links.length && !document.links.length) {
-    markdownBody += `\n\n## Related Resources\n\n${enhancement.internal_links.slice(0, 3).map((item) => `- ${item}`).join("\n")}`;
+
+  const newInternalLinks = enhancement.internal_links.filter((item) => !document.links.some((existing) => item.includes(existing)));
+  if (newInternalLinks.length && !document.links.some((link) => link.startsWith("/") && !link.startsWith("//"))) {
+    markdownBody += `\n\n## Related Resources\n\n${newInternalLinks.slice(0, 3).map((item) => `- ${item}`).join("\n")}`;
+    appliedChanges.push(`Added ${Math.min(3, newInternalLinks.length)} internal resource link suggestion${newInternalLinks.length > 1 ? "s" : ""}`);
   }
-  if (enhancement.cta.trim()) markdownBody += `\n\n## Next Steps\n\n${enhancement.cta.trim()}`;
+
+  if (enhancement.cta.trim() && !lowerBody.includes(enhancement.cta.trim().toLowerCase().slice(0, 40))) {
+    const hasNextSteps = /^##\s+(?:summary and )?next steps\b/im.test(markdownBody);
+    markdownBody += `\n\n${hasNextSteps ? "## Get Started" : "## Next Steps"}\n\n${enhancement.cta.trim()}`;
+    appliedChanges.push("Added conversion-focused Call to Action");
+  }
 
   const parsedHeadings = markdownBody.split(/\r?\n/).flatMap((line) => {
     const match = line.match(/^(#{1,6})\s+(.+)$/);
     return match ? [{ level: `h${match[1].length}`, text: match[2].trim() }] : [];
   });
-  const combinedLinks = [...new Set([...document.links, ...extractUrls(enhancement.internal_links)])];
+  const combinedLinks = [...new Set([...document.links, ...extractUrls(enhancement.internal_links), ...extractUrls(enhancement.external_links)])];
   const plainBody = markdownBody.replace(/^#{1,6}\s+/gm, "");
   const syntheticDocument: ParsedDocument = {
     ...document,
@@ -82,12 +382,27 @@ export function buildOptimizedCaseStudy(
     links: combinedLinks,
     word_count: (plainBody.match(/\b[\w'-]+\b/g) ?? []).length,
   };
+
+  const baselineBefore = originalBaseline ?? checkSeo(document);
+  const baselineAfter = checkSeo(syntheticDocument);
+  const scoreProjection = computeScoreProjection(
+    document,
+    baselineBefore,
+    syntheticDocument,
+    baselineAfter,
+    enhancement,
+    applied.length,
+    faqs.length,
+  );
+
   const jsonLd = generateJsonLd(syntheticDocument, enhancement);
+  appliedChanges.push("Embedded Article & FAQPage JSON-LD structured data");
+
   const publishMarkdown = [
     "---",
-    `title: "${enhancement.meta_title}"`,
-    `description: "${enhancement.meta_description}"`,
-    `slug: "${enhancement.slug}"`,
+    `title: "${enhancement.meta_title.replace(/"/g, '\\"')}"`,
+    `description: "${enhancement.meta_description.replace(/"/g, '\\"')}"`,
+    `slug: "${enhancement.slug.replace(/"/g, '\\"')}"`,
     "---",
     "",
     markdownBody,
@@ -95,47 +410,190 @@ export function buildOptimizedCaseStudy(
     "<!-- Structured Data (JSON-LD) -->",
     jsonLd,
   ].join("\n");
+
   return {
     publish_markdown: publishMarkdown,
     clean_body_markdown: markdownBody,
     applied_rewrites: applied,
     unmatched_rewrites: unmatched,
+    applied_changes: appliedChanges,
+    score_projection: scoreProjection,
     word_count: syntheticDocument.word_count,
   };
 }
 
-function formattedParagraph(text: string): Paragraph {
-  const runs: TextRun[] = [];
-  for (const part of text.split(/(\*\*[^*]+\*\*)/g)) {
-    if (!part) continue;
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      runs.push(new TextRun({ text: part.slice(2, -2), bold: true }));
-    } else {
-      runs.push(new TextRun(part));
+type InlineChild = TextRun | ExternalHyperlink;
+
+function parseInlineRuns(text: string): InlineChild[] {
+  const children: InlineChild[] = [];
+  const tokenRegex = /(\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      children.push(new TextRun({ text: text.slice(lastIndex, match.index), font: "Calibri", size: 22, color: "23332D" }));
     }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+      children.push(new TextRun({ text: token.slice(2, -2), bold: true, font: "Calibri", size: 22, color: "1E332B" }));
+    } else if (match[2]) {
+      const labelMatch = token.match(/^\[([^\]]+)\]/);
+      const label = labelMatch ? labelMatch[1] : match[2];
+      children.push(new ExternalHyperlink({
+        link: match[2],
+        children: [new TextRun({ text: label, style: "Hyperlink", font: "Calibri", size: 22, color: "2F7253", underline: {} })],
+      }));
+    }
+    lastIndex = match.index + token.length;
   }
-  return new Paragraph({ children: runs });
+
+  if (lastIndex < text.length) {
+    children.push(new TextRun({ text: text.slice(lastIndex), font: "Calibri", size: 22, color: "23332D" }));
+  }
+  if (!children.length) {
+    children.push(new TextRun({ text, font: "Calibri", size: 22, color: "23332D" }));
+  }
+  return children;
+}
+
+function metadataRow(label: string, value: string): TableRow {
+  return new TableRow({
+    children: [
+      new TableCell({
+        width: { size: 26, type: WidthType.PERCENTAGE },
+        shading: { type: ShadingType.CLEAR, fill: "EDF4EE" },
+        margins: { top: 80, bottom: 80, left: 140, right: 120 },
+        children: [
+          new Paragraph({
+            spacing: { before: 0, after: 0 },
+            children: [new TextRun({ text: label, bold: true, font: "Calibri", size: 20, color: "224D3C" })],
+          }),
+        ],
+      }),
+      new TableCell({
+        width: { size: 74, type: WidthType.PERCENTAGE },
+        shading: { type: ShadingType.CLEAR, fill: "F9FBF9" },
+        margins: { top: 80, bottom: 80, left: 140, right: 140 },
+        children: [
+          new Paragraph({
+            spacing: { before: 0, after: 0 },
+            children: [new TextRun({ text: value || "—", font: "Calibri", size: 20, color: "2D3E36" })],
+          }),
+        ],
+      }),
+    ],
+  });
 }
 
 export async function buildOptimizedDocx(
-  optimized: { clean_body_markdown?: string },
+  optimized: { clean_body_markdown?: string; score_projection?: Partial<ScoreProjection> },
   enhancement: Pick<Enhancement, "meta_title" | "meta_description" | "slug">,
 ): Promise<Buffer> {
-  const paragraphs: Paragraph[] = [
-    new Paragraph({ children: [new TextRun({ text: `Title: ${enhancement.meta_title}`, bold: true })] }),
-    new Paragraph(`Meta Description: ${enhancement.meta_description}`),
-    new Paragraph(`URL Slug: ${enhancement.slug}`),
-    new Paragraph(""),
+  const metaRows: TableRow[] = [
+    metadataRow("Meta Title", enhancement.meta_title),
+    metadataRow("Meta Description", enhancement.meta_description),
+    metadataRow("URL Slug", enhancement.slug ? `/${enhancement.slug.replace(/^\/+/, "")}` : ""),
   ];
-  for (const block of (optimized.clean_body_markdown ?? "").split(/\n\s*\n/).map((item) => item.trim()).filter(Boolean)) {
-    if (block.startsWith("# ")) paragraphs.push(new Paragraph({ text: block.slice(2), heading: HeadingLevel.HEADING_1 }));
-    else if (block.startsWith("## ")) paragraphs.push(new Paragraph({ text: block.slice(3), heading: HeadingLevel.HEADING_2 }));
-    else if (block.startsWith("### ")) paragraphs.push(new Paragraph({ text: block.slice(4), heading: HeadingLevel.HEADING_3 }));
-    else if (block.startsWith("- ")) {
-      for (const line of block.split(/\r?\n/)) {
-        paragraphs.push(new Paragraph({ text: line.replace(/^-+\s*/, ""), bullet: { level: 0 } }));
-      }
-    } else paragraphs.push(formattedParagraph(block));
+  const proj = optimized.score_projection;
+  if (typeof proj?.overall_current === "number" && typeof proj?.overall_projected === "number") {
+    const deltaText = proj.overall_delta && proj.overall_delta > 0 ? ` (+${proj.overall_delta} pts)` : "";
+    metaRows.push(metadataRow("SEO Score Projection", `${proj.overall_current}/100 → ${proj.overall_projected}/100${deltaText}`));
   }
-  return Packer.toBuffer(new Document({ sections: [{ children: paragraphs }] }));
+
+  const metadataTable = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
+      bottom: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
+      left: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
+      right: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
+      insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "E3ECE4" },
+      insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "E3ECE4" },
+    },
+    rows: metaRows,
+  });
+
+  const children: Array<Paragraph | Table> = [
+    new Paragraph({
+      spacing: { before: 0, after: 100 },
+      children: [new TextRun({ text: "SEO METADATA SUMMARY", bold: true, font: "Calibri", size: 18, color: "5A7A67" })],
+    }),
+    metadataTable,
+    new Paragraph({ spacing: { before: 120, after: 120 }, children: [] }),
+  ];
+
+  const blocks = (optimized.clean_body_markdown ?? "")
+    .split(/\n\s*\n/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) continue;
+
+    if (lines.length === 1 && lines[0].startsWith("# ")) {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 200, after: 160 },
+        border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: "D5E3D8", space: 6 } },
+        children: [new TextRun({ text: lines[0].slice(2).trim(), bold: true, font: "Calibri", size: 36, color: "1E4635" })],
+      }));
+    } else if (lines.length === 1 && lines[0].startsWith("## ")) {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 280, after: 110 },
+        children: [new TextRun({ text: lines[0].slice(3).trim(), bold: true, font: "Calibri", size: 28, color: "224D3C" })],
+      }));
+    } else if (lines.length === 1 && lines[0].startsWith("### ")) {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_3,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: lines[0].slice(4).trim(), bold: true, font: "Calibri", size: 24, color: "2F5D46" })],
+      }));
+    } else if (lines.length === 1 && lines[0].startsWith("#### ")) {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_4,
+        spacing: { before: 160, after: 60 },
+        children: [new TextRun({ text: lines[0].slice(5).trim(), bold: true, font: "Calibri", size: 22, color: "385747" })],
+      }));
+    } else if (lines.every((line) => BULLET_PREFIX_RE.test(line))) {
+      for (const line of lines) {
+        const cleanItem = line.replace(BULLET_PREFIX_RE, "").trim();
+        children.push(new Paragraph({
+          bullet: { level: 0 },
+          spacing: { before: 40, after: 70, line: 300 },
+          children: parseInlineRuns(cleanItem),
+        }));
+      }
+    } else {
+      for (const line of lines) {
+        if (BULLET_PREFIX_RE.test(line)) {
+          children.push(new Paragraph({
+            bullet: { level: 0 },
+            spacing: { before: 40, after: 70, line: 300 },
+            children: parseInlineRuns(line.replace(BULLET_PREFIX_RE, "").trim()),
+          }));
+        } else {
+          children.push(new Paragraph({
+            spacing: { before: 40, after: 140, line: 312 },
+            children: parseInlineRuns(line),
+          }));
+        }
+      }
+    }
+  }
+
+  return Packer.toBuffer(new Document({
+    title: enhancement.meta_title || "Optimized Case Study",
+    description: enhancement.meta_description || "",
+    sections: [{
+      properties: {
+        page: {
+          margin: { top: 1080, right: 1080, bottom: 1080, left: 1080 },
+        },
+      },
+      children,
+    }],
+  }));
 }

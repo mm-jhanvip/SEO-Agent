@@ -1,11 +1,7 @@
-import { ChangeEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useState } from "react";
 import { getSeoScoreBreakdown, SEO_SCORE_CATEGORIES } from "./seoScores";
-
-type AuthStatus = {
-  authenticated: boolean;
-  authorized: boolean;
-  email: string | null;
-};
+import { PagePreviewData, StaticPagePreview } from "./StaticPagePreview";
+import { AnalysisProgress, CelebrationToast, ScoreRing, useCountUp } from "./PlayfulWidgets";
 
 type AnalysisResult = {
   document?: unknown;
@@ -15,6 +11,7 @@ type AnalysisResult = {
   enhancement?: unknown;
   optimized_case_study?: unknown;
   case_study_page_markdown?: unknown;
+  case_study_page_preview?: unknown;
   warnings?: unknown;
   errors?: unknown;
   llm_calls?: unknown;
@@ -24,8 +21,9 @@ type AnalysisResult = {
 type JsonRecord = Record<string, unknown>;
 type ReviewTabId = "score" | "keywords" | "assets" | "rewrites" | "optimized" | "page";
 type ReviewTab = { id: ReviewTabId; label: string };
+type ThemeMode = "light" | "dark";
 
-const EMPTY_AUTH: AuthStatus = { authenticated: false, authorized: false, email: null };
+const THEME_STORAGE_KEY = "cso-theme";
 const ACCEPTED_FILES = ".pdf,.docx,.md,.html,.htm";
 const REVIEW_TABS: ReviewTab[] = [
   { id: "score", label: "Checklist & Score" },
@@ -33,8 +31,23 @@ const REVIEW_TABS: ReviewTab[] = [
   { id: "assets", label: "SEO Assets & JSON-LD" },
   { id: "rewrites", label: "Before & After Rewrites" },
   { id: "optimized", label: "Optimized Case Study" },
-  { id: "page", label: "Static Page Generator" },
+  { id: "page", label: "Static Page Preview" },
 ];
+
+const CATEGORY_COLOR_VARS: Record<string, string> = {
+  meta_tags: "var(--cat-meta)",
+  content_quality: "var(--cat-quality)",
+  content_structure: "var(--cat-structure)",
+  readability: "var(--cat-readability)",
+  links: "var(--cat-links)",
+};
+
+function getInitialTheme(): ThemeMode {
+  if (typeof window === "undefined") return "light";
+  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (saved === "dark" || saved === "light") return saved;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -57,6 +70,61 @@ function stringItems(value: unknown): string[] {
 
 function recordItems(value: unknown): JsonRecord[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function fileExtensionLabel(filename: string): string {
+  const ext = filename.split(".").pop()?.toUpperCase();
+  return ext && ext.length <= 5 ? ext : "DOC";
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function parsePagePreview(value: unknown): PagePreviewData | null {
+  if (!isRecord(value)) return null;
+  const title = textField(value, "title");
+  if (!title) return null;
+  const faqs = recordItems(value.faqs)
+    .map((item) => ({
+      question: textField(item, "question"),
+      answer: textField(item, "answer"),
+    }))
+    .filter((item) => item.question && item.answer);
+  const fallbackSections = recordItems(value.fallback_sections)
+    .map((item) => ({
+      heading: textField(item, "heading", "Section"),
+      paragraphs: stringItems(item.paragraphs),
+      bullets: stringItems(item.bullets),
+    }))
+    .filter((item) => item.paragraphs.length > 0 || item.bullets.length > 0);
+
+  return {
+    title,
+    slug: textField(value, "slug", "case-study"),
+    meta_title: textField(value, "meta_title"),
+    meta_description: textField(value, "meta_description"),
+    client: textField(value, "client"),
+    industry: textField(value, "industry"),
+    role_team: textField(value, "role_team"),
+    technologies: stringItems(value.technologies),
+    overview: textField(value, "overview"),
+    overview_secondary: textField(value, "overview_secondary"),
+    challenge: textField(value, "challenge"),
+    solution: textField(value, "solution"),
+    approach: textField(value, "approach"),
+    before_state: textField(value, "before_state"),
+    after_state: textField(value, "after_state"),
+    results: stringItems(value.results),
+    features: stringItems(value.features),
+    delivery_phases: stringItems(value.delivery_phases),
+    listing_summary: textField(value, "listing_summary"),
+    faqs,
+    cta: textField(value, "cta"),
+    fallback_sections: fallbackSections,
+  };
 }
 
 function toMarkdown(value: unknown): string {
@@ -88,67 +156,156 @@ function downloadText(filename: string, text: string, type: string): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-function ContentCard({
+function BrandLogo() {
+  return (
+    <svg className="brand-logo-svg" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <rect width="36" height="36" rx="9" fill="#E05A3F" />
+      <path
+        d="M11 9.5H21L25 13.5V25.5C25 26.3284 24.3284 27 23.5 27H11C10.1716 27 9.5 26.3284 9.5 25.5V11C9.5 10.1716 10.1716 9.5 11 9.5Z"
+        fill="#F8FAFC"
+      />
+      <path d="M20.5 9.5V13.2C20.5 13.6418 20.8582 14 21.3 14H25" fill="#F4C5BA" />
+      <rect x="12.5" y="14.5" width="5.5" height="1.8" rx="0.9" fill="#0F172A" />
+      <rect x="12.5" y="18" width="9.5" height="1.6" rx="0.8" fill="#CBD5E1" />
+      <path
+        d="M12.5 23.4L15.4 20.8L17.6 22.5L21.8 18.6"
+        stroke="#E05A3F"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M19.5 18.6H21.8V20.9"
+        stroke="#E05A3F"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function SunIcon() {
+  return (
+    <svg className="theme-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <circle cx="10" cy="10" r="3.6" stroke="currentColor" strokeWidth="1.7" />
+      <path
+        d="M10 2.5V4.2M10 15.8V17.5M2.5 10H4.2M15.8 10H17.5M4.7 4.7L5.9 5.9M14.1 14.1L15.3 15.3M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function MoonIcon() {
+  return (
+    <svg className="theme-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path
+        d="M15.9 12.6A6.4 6.4 0 0 1 7.4 4.1a6.5 6.5 0 1 0 8.5 8.5Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function UploadMark() {
+  return (
+    <svg className="upload-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 15V4M12 4L7.5 8.5M12 4L16.5 8.5M4 16.5V18C4 19.1046 4.89543 20 6 20H18C19.1046 20 20 19.1046 20 18V16.5"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function SectionBlock({
   title,
-  eyebrow,
+  description,
   children,
   className = "",
 }: {
   title: string;
-  eyebrow?: string;
+  description?: string;
   children: ReactNode;
   className?: string;
 }) {
   return (
-    <section className={`content-card ${className}`}>
-      <div className="card-heading">
-        <div>
-          {eyebrow && <span className="eyebrow">{eyebrow}</span>}
-          <h2>{title}</h2>
-        </div>
+    <section className={`surface-box ${className}`}>
+      <div className="box-head">
+        <h2>{title}</h2>
+        {description && <p>{description}</p>}
       </div>
       {children}
     </section>
   );
 }
 
-function ScoreCard({
+function ScoreMetric({
   label,
   score,
   rationale,
   overall = false,
+  colorVar = "var(--accent)",
 }: {
   label: string;
   score: number | null;
   rationale?: string | null;
   overall?: boolean;
+  colorVar?: string;
 }) {
-  const scoreText = score === null ? "—" : Math.round(score).toString();
+  const animated = useCountUp(score, 750);
+  const scoreText = animated === null ? "—" : String(animated);
   const caption = rationale?.trim()
     || (score === null
       ? "AI assessment unavailable; no static score is substituted."
       : overall
-        ? "Model assessment across all five SEO categories."
-        : "AI model assessment.");
+        ? "Average across all five SEO categories."
+        : "Model assessment based on extracted signals.");
+
+  if (overall) {
+    return (
+      <article className="score-cell score-cell-overall">
+        <div className="score-overall-layout">
+          <ScoreRing score={score} size={90} strokeWidth={8} colorVar="var(--accent)" label={label} />
+          <div className="score-overall-text">
+            <span className="score-cell-label">{label}</span>
+            <p className="score-cell-caption">{caption}</p>
+          </div>
+        </div>
+      </article>
+    );
+  }
 
   return (
-    <article className={`score-card ${overall ? "score-card-overall" : ""}`}>
-      <span className="score-card-label">{label}</span>
+    <article className="score-cell">
+      <div className="score-cell-top">
+        <span className="score-cell-label">{label}</span>
+        <span className="score-cat-swatch" style={{ background: colorVar }} aria-hidden="true" />
+      </div>
       <strong>{scoreText}<small>/100</small></strong>
       <div
         className="score-track"
         role="progressbar"
-        aria-label={`${label}: ${scoreText} out of 100`}
+        aria-label={`${label}: ${score === null ? "unavailable" : Math.round(score)} out of 100`}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={score === null ? undefined : Math.round(score)}
       >
-        <span style={{ width: `${score === null ? 0 : Math.max(0, Math.min(100, score))}%` }} />
+        <span style={{ width: `${score === null ? 0 : Math.max(0, Math.min(100, score))}%`, background: colorVar }} />
       </div>
-      <span className="score-card-caption">{caption}</span>
+      <p className="score-cell-caption">{caption}</p>
     </article>
   );
 }
@@ -158,7 +315,7 @@ function SeoFinding({ check }: { check: JsonRecord }) {
   const statusLabel = status === "pass" ? "Looks good" : status === "fail" ? "Needs attention" : "Could improve";
 
   return (
-    <article className={`finding-card finding-${status}`}>
+    <article className="finding-row">
       <div className="finding-heading">
         <div>
           <h4>{textField(check, "item", "SEO check")}</h4>
@@ -168,7 +325,7 @@ function SeoFinding({ check }: { check: JsonRecord }) {
       </div>
       <p className="finding-action">{textField(check, "action", "Review this part of the document.")}</p>
       <details>
-        <summary>See current finding and suggested example</summary>
+        <summary>Current finding and suggested example</summary>
         <dl className="finding-details">
           <div><dt>Current finding</dt><dd>{textField(check, "current", "No current detail available.")}</dd></div>
           <div><dt>Suggested example</dt><dd><pre>{textField(check, "replacement", "No example available.")}</pre></dd></div>
@@ -183,110 +340,134 @@ function KeywordGroup({ title, items, emptyText }: { title: string; items: strin
     <section className="keyword-group">
       <h3>{title}</h3>
       {items.length ? (
-        <ul className="keyword-pills">{items.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
+        <ul className="term-list">{items.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
       ) : <p className="empty-copy">{emptyText}</p>}
     </section>
   );
 }
 
-function AssetCard({ label, value, className = "" }: { label: string; value: string; className?: string }) {
+function AssetRow({ label, value }: { label: string; value: string }) {
   if (!value) return null;
   return (
-    <article className={`asset-card ${className}`}>
-      <span>{label}</span>
-      <p>{value}</p>
-    </article>
+    <div className="asset-row">
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
   );
 }
 
 function App() {
-  const [auth, setAuth] = useState<AuthStatus>(EMPTY_AUTH);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [authError, setAuthError] = useState("");
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [file, setFile] = useState<File | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [accessDenied, setAccessDenied] = useState(false);
-  const [generatePage, setGeneratePage] = useState(false);
+  const [generatePage, setGeneratePage] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [docxDownloaded, setDocxDownloaded] = useState(false);
+  const [copiedOptimized, setCopiedOptimized] = useState(false);
+  const [celebrationMessage, setCelebrationMessage] = useState("");
+  const [optimizedView, setOptimizedView] = useState<"clean" | "publish">("clean");
   const [activeTab, setActiveTab] = useState<ReviewTabId>("score");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#0e1014" : "#f8fafc");
+    }
+  }, [theme]);
+
+  function celebrate(message: string) {
+    setCelebrationMessage("");
+    window.requestAnimationFrame(() => setCelebrationMessage(message));
+    window.setTimeout(() => {
+      setCelebrationMessage((current) => (current === message ? "" : current));
+    }, 3200);
+  }
 
   const optimizedMarkdown = useMemo(() => toMarkdown(result?.optimized_case_study), [result]);
   const optimizedCopy = asRecord(result?.optimized_case_study);
   const optimizedBodyMarkdown = textField(optimizedCopy, "clean_body_markdown", optimizedMarkdown);
   const generatedMarkdown = useMemo(() => toMarkdown(result?.case_study_page_markdown), [result]);
+  const pagePreview = useMemo(() => parsePagePreview(result?.case_study_page_preview), [result]);
 
-  async function refreshAuth() {
-    setAuthLoading(true);
-    setAuthError("");
-    try {
-      const response = await fetch("/api/auth/me", { credentials: "same-origin" });
-      if (!response.ok) throw new Error("We couldn't check your access right now.");
-      const status = (await response.json()) as Partial<AuthStatus>;
-      setAuth({
-        authenticated: status.authenticated === true,
-        authorized: status.authorized === true,
-        email: typeof status.email === "string" ? status.email : null,
-      });
-    } catch (reason) {
-      setAuth(EMPTY_AUTH);
-      setAuthError(reason instanceof Error ? reason.message : "Unable to check access.");
-    } finally {
-      setAuthLoading(false);
-    }
+  function toggleTheme() {
+    setTheme((current) => (current === "dark" ? "light" : "dark"));
   }
 
-  useEffect(() => {
-    void refreshAuth();
-  }, []);
-
-  useEffect(() => {
-    if (!auth.authorized) setGeneratePage(false);
-  }, [auth.authorized]);
-
-  function chooseFile(event: ChangeEvent<HTMLInputElement>) {
-    const selected = event.target.files?.[0] ?? null;
+  function applySelectedFile(selected: File | null) {
     setFile(selected);
     setError("");
     setResult(null);
-    setAccessDenied(false);
     setActiveTab("score");
+  }
+
+  function chooseFile(event: ChangeEvent<HTMLInputElement>) {
+    applySelectedFile(event.target.files?.[0] ?? null);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault();
+    if (!loading) setIsDragging(true);
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+    if (loading) return;
+    const dropped = event.dataTransfer.files?.[0] ?? null;
+    if (dropped) applySelectedFile(dropped);
+  }
+
+  function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
   }
 
   async function analyze(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!file) {
-      setError("Choose a PDF, DOCX, Markdown, or HTML file to get started.");
-      return;
-    }
-    if (generatePage && !auth.authorized) {
-      setGeneratePage(false);
-      setError("Your account does not have access to generate case study pages.");
+      setError("Choose or drop a PDF, DOCX, Markdown, or HTML file to get started.");
       return;
     }
 
     setLoading(true);
     setError("");
-    setAccessDenied(false);
     setResult(null);
     setActiveTab("score");
-    const formData = new FormData();
-    formData.append("file", file);
-    if (generatePage && auth.authorized) formData.append("generateCaseStudyPage", "true");
 
     try {
+      const fileBytes = await file.arrayBuffer();
+      const contentBase64 = arrayBufferToBase64(fileBytes);
       const response = await fetch("/api/analyze", {
         method: "POST",
-        body: formData,
-        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        redirect: "manual",
+        body: JSON.stringify({
+          filename: file.name,
+          contentBase64,
+          generateCaseStudyPage: generatePage,
+        }),
       });
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+        throw new Error("Your preview session expired. Refresh the preview page and try analyzing again.");
+      }
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        if (response.status === 403) {
-          setAccessDenied(true);
-          await refreshAuth();
-        }
         const stage = isRecord(payload) && typeof payload.stage === "string" ? payload.stage : "";
         const stageLabels: Record<string, string> = {
           upload: "Upload failed",
@@ -299,12 +480,11 @@ function App() {
         const message = (isRecord(payload) && typeof payload.error === "string" && payload.error) ||
           (isRecord(payload) && typeof payload.message === "string" && payload.message) ||
           `Analysis failed (${response.status}). Please try again.`;
-        throw new Error(
-          stageLabel ? `${stageLabel}: ${message}` : message,
-        );
+        throw new Error(stageLabel ? `${stageLabel}: ${message}` : message);
       }
       setResult(payload as AnalysisResult);
       setActiveTab("score");
+      celebrate("Audit complete — your scores, rewrites, and static page preview are ready.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Something went wrong while analyzing your file.");
     } finally {
@@ -315,17 +495,22 @@ function App() {
   async function exportDocx() {
     if (!result?.optimized_case_study || !result.enhancement) return;
     setExporting(true);
+    setDocxDownloaded(false);
     setError("");
     try {
       const response = await fetch("/api/export/docx", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
+        credentials: "include",
+        redirect: "manual",
         body: JSON.stringify({
           optimized_case_study: result.optimized_case_study,
           enhancement: result.enhancement,
         }),
       });
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+        throw new Error("Your preview session expired. Refresh the preview page and try exporting again.");
+      }
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
         throw new Error(
@@ -333,19 +518,43 @@ function App() {
           `DOCX export failed (${response.status}).`,
         );
       }
-      const blob = await response.blob();
+      const bytes = await response.arrayBuffer();
+      if (!bytes.byteLength) throw new Error("The server returned an empty DOCX file.");
+      const blob = new Blob([bytes], {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+      const slugValue = textField(asRecord(result.enhancement), "slug", "optimized-case-study")
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const filename = `${slugValue || "optimized-case-study"}-optimized.docx`;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = "optimized-case-study.docx";
+      anchor.download = filename;
+      anchor.rel = "noopener";
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setDocxDownloaded(true);
+      celebrate(`Exported ${filename} with full SEO metadata and styling.`);
+      window.setTimeout(() => setDocxDownloaded(false), 3000);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to export the DOCX.");
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function copyOptimizedText(text: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedOptimized(true);
+      window.setTimeout(() => setCopiedOptimized(false), 2500);
+    } catch {
+      setError("Could not copy to clipboard. Use Download Markdown or Export DOCX instead.");
     }
   }
 
@@ -354,6 +563,13 @@ function App() {
   const research = asRecord(result?.research);
   const enhancement = asRecord(result?.enhancement);
   const optimizedResult = asRecord(result?.optimized_case_study);
+  const scoreProjection = asRecord(optimizedResult.score_projection);
+  const projectedOverallCurrent = typeof scoreProjection.overall_current === "number" ? scoreProjection.overall_current : null;
+  const projectedOverallAfter = typeof scoreProjection.overall_projected === "number" ? scoreProjection.overall_projected : null;
+  const projectedOverallDelta = typeof scoreProjection.overall_delta === "number" ? scoreProjection.overall_delta : 0;
+  const projectedCategories = recordItems(scoreProjection.categories);
+  const remainingOpportunities = stringItems(scoreProjection.remaining_opportunities);
+  const appliedChanges = stringItems(optimizedResult.applied_changes);
   const scoreBreakdown = getSeoScoreBreakdown(enhancement.score, enhancement.score_breakdown);
   const scoreFallbackReason = textField(enhancement, "fallback_reason");
   const baselineChecks = recordItems(baseline.checks);
@@ -383,56 +599,51 @@ function App() {
 
   return (
     <div className="app-shell">
+      <CelebrationToast message={celebrationMessage} />
+
       <header className="topbar">
-        <a className="brand" href="/" aria-label="Case Study Optimizer home">
-          <span className="brand-mark">CS</span>
-          <span>case study<span className="brand-light"> optimizer</span></span>
-        </a>
-        <div className="account-area">
-          {authLoading ? (
-            <span className="account-status">Checking access…</span>
-          ) : auth.authorized ? (
-            <>
-              <span className="account-status"><span className="status-dot" /> Authorized{auth.email ? ` · ${auth.email}` : ""}</span>
-              <button
-                className="text-button"
-                type="button"
-                onClick={async () => {
-                  try {
-                    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
-                  } finally {
-                    await refreshAuth();
-                  }
-                }}
-              >
-                Sign out
-              </button>
-            </>
-          ) : (
-            <a className="button button-outline button-small" href="/api/auth/login">Sign in</a>
-          )}
+        <div className="topbar-inner">
+          <a className="brand" href="/" aria-label="Case Study Optimizer home">
+            <span className="brand-mark"><BrandLogo /></span>
+            <span className="brand-name">Case Study <span className="brand-light">Optimizer</span></span>
+          </a>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={toggleTheme}
+              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              aria-pressed={theme === "dark"}
+            >
+              <span className={`theme-icon-wrap ${theme === "dark" ? "is-dark" : ""}`}>
+                {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+              </span>
+              <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="main-content">
         <section className="intro">
-          <div className="intro-copy">
-            <span className="eyebrow">CONTENT, WITH A CLEARER PURPOSE</span>
-            <h1>Make your case study <span>work harder.</span></h1>
-            <p>Get a practical SEO and GEO review, thoughtful rewrites, and a polished version ready to share.</p>
-          </div>
-          <div className="intro-art" aria-hidden="true">
-            <div className="art-sun" />
-            <div className="art-paper"><i /><i /><i /><b /></div>
-            <div className="art-spark">✳</div>
-          </div>
+          <h1>Turn your case studies into search-ready content.</h1>
+          <p>Drop in a draft to run an evidence-based SEO audit, generate fact-checked rewrites, export styled Word or Markdown documents, and preview a live static portfolio page.</p>
         </section>
 
         <section className="workspace">
-          <ContentCard title="Start with your case study" eyebrow="01 · UPLOAD" className="upload-card">
-            <p className="card-description">Add a document and we’ll surface the most useful improvements first.</p>
+          <div className="surface-box upload-box">
+            <div className="box-head">
+              <h2>Upload your case study</h2>
+              <p>Drag and drop a document below to uncover the highest-impact improvements first.</p>
+            </div>
             <form onSubmit={analyze}>
-              <label className={`drop-zone ${file ? "has-file" : ""}`}>
+              <label
+                className={`drop-zone ${file ? "has-file" : ""} ${isDragging ? "is-dragging" : ""}`}
+                onDragEnter={handleDragOver}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+              >
                 <input
                   type="file"
                   accept={ACCEPTED_FILES}
@@ -440,110 +651,133 @@ function App() {
                   aria-label="Upload a case study"
                   disabled={loading}
                 />
-                <span className="upload-icon" aria-hidden="true">↑</span>
-                <span className="drop-title">{file ? file.name : "Drop your file here, or browse"}</span>
-                <span className="drop-hint">PDF, DOCX, MD, or HTML · One document at a time</span>
+                {file ? (
+                  <div className="selected-file-chip">
+                    <span className="file-ext-badge">{fileExtensionLabel(file.name)}</span>
+                    <div className="selected-file-meta">
+                      <span className="drop-title">{file.name}</span>
+                      <span className="drop-hint">{formatFileSize(file.size)} — click or drop another file to replace</span>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <span className="upload-icon" aria-hidden="true"><UploadMark /></span>
+                    <span className="drop-title">
+                      {isDragging ? "Drop it right here to load your draft" : "Drop your case study here, or browse"}
+                    </span>
+                    <span className="drop-hint">Supports PDF, DOCX, Markdown, and HTML files</span>
+                  </>
+                )}
               </label>
 
-              {!authLoading && auth.authorized && (
-                <label className="generation-option">
-                  <input
-                    type="checkbox"
-                    checked={generatePage}
-                    onChange={(event) => setGeneratePage(event.target.checked)}
-                    disabled={loading}
-                  />
-                  <span className="checkmark" aria-hidden="true">✓</span>
-                  <span>
-                    <strong>Generate Case Study Page</strong>
-                    <small>Create an additional, ready-to-publish Markdown page.</small>
-                  </span>
-                  <span className="access-pill">AUTHORIZED</span>
-                </label>
-              )}
+              <label className="generation-option">
+                <input
+                  type="checkbox"
+                  checked={generatePage}
+                  onChange={(event) => setGeneratePage(event.target.checked)}
+                  disabled={loading}
+                />
+                <span className="checkmark" aria-hidden="true">✓</span>
+                <span>
+                  <strong>Generate static case study page</strong>
+                  <small>Build an interactive portfolio preview with switchable page themes, standalone HTML, and a Markdown brief.</small>
+                </span>
+              </label>
 
-              {authError && <p className="inline-notice">{authError}</p>}
-              <button className="button button-primary analyze-button" type="submit" disabled={loading || authLoading}>
-                {loading ? <><span className="spinner" /> Analyzing your story…</> : <>Analyze case study <span aria-hidden="true">→</span></>}
+              <button className="button button-primary analyze-button" type="submit" disabled={loading}>
+                {loading ? <><span className="spinner" /> Running SEO audit…</> : "Analyze case study"}
               </button>
+
+              {loading && file && <AnalysisProgress filename={file.name} />}
             </form>
-          </ContentCard>
-          <aside className="side-note seo-guide">
-            <span className="side-note-icon">✦</span>
-            <h3>Include these for a stronger SEO score</h3>
-            <p className="seo-guide-intro">Before uploading, check your case study for:</p>
+          </div>
+
+          <aside className="surface-box guide-box">
+            <div className="box-head">
+              <h2>Pre-upload checklist</h2>
+              <p>Include these five building blocks for stronger search visibility:</p>
+            </div>
             <ul className="seo-guide-list">
-              <li><strong>Meta tags</strong><span>Add “Title:” (50–60 characters) and “Meta Description:” (140–160 characters).</span></li>
-              <li><strong>Useful content</strong><span>At least 300 words and two or more verified project metrics.</span></li>
-              <li><strong>Clear structure</strong><span>One descriptive H1, at least two section headings, and no skipped heading levels.</span></li>
-              <li><strong>Readable writing</strong><span>Aim for Flesch 50+; keep sentences to 25 words or fewer and use three or more paragraphs of at most 120 words each.</span></li>
-              <li><strong>Relevant links</strong><span>Add up to three useful internal or external links in supported formats.</span></li>
+              <li>
+                <span className="guide-swatch" style={{ background: "var(--cat-meta)" }} aria-hidden="true" />
+                <div><strong>Meta tags</strong><span>Add “Title:” (50–60 characters) and “Meta Description:” (140–160 characters).</span></div>
+              </li>
+              <li>
+                <span className="guide-swatch" style={{ background: "var(--cat-quality)" }} aria-hidden="true" />
+                <div><strong>Useful content</strong><span>Write at least 300 words with two or more verified project metrics.</span></div>
+              </li>
+              <li>
+                <span className="guide-swatch" style={{ background: "var(--cat-structure)" }} aria-hidden="true" />
+                <div><strong>Clear structure</strong><span>Use one descriptive H1, at least two section headings, and sequential heading levels.</span></div>
+              </li>
+              <li>
+                <span className="guide-swatch" style={{ background: "var(--cat-readability)" }} aria-hidden="true" />
+                <div><strong>Readable writing</strong><span>Aim for Flesch 50+, keep sentences to 25 words or fewer, and keep paragraphs under 120 words.</span></div>
+              </li>
+              <li>
+                <span className="guide-swatch" style={{ background: "var(--cat-links)" }} aria-hidden="true" />
+                <div><strong>Relevant links</strong><span>Include 3+ useful links mixing internal pages (services, case studies, contact) and external docs.</span></div>
+              </li>
             </ul>
-            <p className="seo-guide-note">Use accurate, source-backed details; don’t add filler just to meet a target. PDF links may not be detected, so use DOCX, HTML, or Markdown when link scoring matters.</p>
+            <p className="seo-guide-note">Embedded PDF hyperlinks are extracted automatically, while DOCX, HTML, and Markdown give the cleanest link detection.</p>
           </aside>
         </section>
 
-        {error && <div className="alert alert-error" role="alert"><span>!</span>{error}</div>}
-        {accessDenied && (
-          <div className="alert alert-warning" role="status">
-            <span>⌑</span>
-            <div><strong>Page generation was denied.</strong> Your analysis may still be available; check your account access before trying again.</div>
-            {!auth.authorized && <a href="/api/auth/login">Sign in</a>}
-          </div>
-        )}
+        {error && <div className="alert alert-error" role="alert"><strong>Error:</strong> {error}</div>}
 
         {result && (
           <section className="results" aria-live="polite">
-            <div className="results-heading">
-              <div>
-                <span className="eyebrow">02 · YOUR REVIEW</span>
-                <h2>Your SEO review</h2>
-                <p>Evidence-based scores and clear actions to strengthen your case study.</p>
+            <div className="surface-box results-header-box">
+              <div className="results-heading">
+                <div>
+                  <h2>SEO review</h2>
+                  <p>Animated category scores, projected gains, and publishable assets for your case study.</p>
+                </div>
+                <div className="download-actions">
+                  {pagePreview && (
+                    <button
+                      className="button button-outline"
+                      type="button"
+                      onClick={() => setActiveTab("page")}
+                    >
+                      Preview static page
+                    </button>
+                  )}
+                  {optimizedMarkdown && (
+                    <button
+                      className="button button-outline"
+                      type="button"
+                      onClick={() => downloadText("optimized-case-study.md", optimizedMarkdown, "text/markdown;charset=utf-8")}
+                    >
+                      Download Markdown
+                    </button>
+                  )}
+                  {result.optimized_case_study != null && result.enhancement != null && (
+                    <button className="button button-primary" type="button" onClick={exportDocx} disabled={exporting}>
+                      {exporting ? "Preparing DOCX…" : docxDownloaded ? "DOCX Downloaded" : "Export DOCX"}
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="download-actions">
-                {optimizedMarkdown && (
-                  <button
-                    className="button button-outline"
-                    type="button"
-                    onClick={() => downloadText("optimized-case-study.md", optimizedMarkdown, "text/markdown;charset=utf-8")}
-                  >
-                    Download Markdown <span aria-hidden="true">↓</span>
-                  </button>
-                )}
-                {result.optimized_case_study != null && result.enhancement != null && (
-                  <button className="button button-dark" type="button" onClick={exportDocx} disabled={exporting}>
-                    {exporting ? "Preparing…" : "Export DOCX"}
-                  </button>
-                )}
-                {auth.authorized && generatedMarkdown && (
-                  <button
-                    className="button button-accent"
-                    type="button"
-                    onClick={() => downloadText("case-study-page.md", generatedMarkdown, "text/markdown;charset=utf-8")}
-                  >
-                    Download page <span aria-hidden="true">↓</span>
-                  </button>
-                )}
-              </div>
-            </div>
 
-            <div className="review-tabs" role="tablist" aria-label="SEO review sections">
-              {REVIEW_TABS.map((tab, index) => (
-                <button
-                  className="review-tab"
-                  type="button"
-                  id={`review-tab-${tab.id}`}
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  aria-controls="review-panel"
-                  tabIndex={activeTab === tab.id ? 0 : -1}
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  onKeyDown={(event) => handleTabKeyDown(event, index)}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              <div className="review-tabs" role="tablist" aria-label="SEO review sections">
+                {REVIEW_TABS.map((tab, index) => (
+                  <button
+                    className="review-tab"
+                    type="button"
+                    id={`review-tab-${tab.id}`}
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
+                    aria-controls="review-panel"
+                    tabIndex={activeTab === tab.id ? 0 : -1}
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div
@@ -555,39 +789,52 @@ function App() {
             >
               {activeTab === "score" && (
                 <div className="review-section">
-                  <section className="score-section" aria-labelledby="score-section-title">
-                    <div className="section-heading">
-                      <div>
-                        <span className="eyebrow">MODEL-BASED SCORE</span>
-                        <h3 id="score-section-title">SEO score breakdown</h3>
-                      </div>
-                      <p>The model evaluates every extracted SEO check and source signal. Category cards include its evidence-based rationale.</p>
+                  <section className="surface-box" aria-labelledby="score-section-title">
+                    <div className="box-head">
+                      <h2 id="score-section-title">SEO score breakdown</h2>
+                      <p>Every category is evaluated from extracted checks and verified document evidence.</p>
                     </div>
                     <div className="score-grid">
-                      <ScoreCard label="Overall SEO Score" score={scoreBreakdown.overall} overall />
+                      <ScoreMetric label="Overall SEO Score" score={scoreBreakdown.overall} overall />
                       {scoreBreakdown.categories.map((categoryScore) => (
-                        <ScoreCard
+                        <ScoreMetric
                           key={categoryScore.key}
                           label={categoryScore.label}
                           score={categoryScore.score}
                           rationale={categoryScore.rationale}
+                          colorVar={CATEGORY_COLOR_VARS[categoryScore.key] ?? "var(--accent)"}
                         />
                       ))}
                     </div>
                     {scoreBreakdown.overall === null && scoreFallbackReason && (
                       <div className="alert alert-error score-alert" role="status">
-                        <span>!</span>
                         AI scoring could not complete: {scoreFallbackReason}
+                      </div>
+                    )}
+                    {projectedOverallCurrent !== null && projectedOverallAfter !== null && (
+                      <div className="projection-summary-bar">
+                        <p>
+                          Applying the generated changes brings your projected score from{" "}
+                          <strong>{projectedOverallCurrent}/100</strong> to{" "}
+                          <strong>{projectedOverallAfter}/100</strong>
+                          {projectedOverallDelta > 0
+                            ? <span className="delta-inline"> (+{projectedOverallDelta} pts)</span>
+                            : <span className="delta-inline delta-inline-muted"> (automated checks optimized)</span>}
+                        </p>
+                        <button
+                          type="button"
+                          className="button button-primary button-small"
+                          onClick={() => setActiveTab("optimized")}
+                        >
+                          View optimized copy
+                        </button>
                       </div>
                     )}
                   </section>
 
-                  <section className="checklist-section" aria-labelledby="checklist-title">
-                    <div className="section-heading">
-                      <div>
-                        <span className="eyebrow">WHAT TO KEEP OR IMPROVE</span>
-                        <h3 id="checklist-title">SEO checklist</h3>
-                      </div>
+                  <section className="surface-box" aria-labelledby="checklist-title">
+                    <div className="box-head">
+                      <h2 id="checklist-title">SEO checklist</h2>
                       <p>Each item explains what was checked, where it applies, and a practical next step.</p>
                     </div>
                     {baselineChecks.length ? (
@@ -599,9 +846,16 @@ function App() {
                           return (
                             <section className="check-group" key={category.key}>
                               <div className="check-group-heading">
-                                <h4>{category.label}</h4>
+                                <div className="check-group-title">
+                                  <span
+                                    className="score-cat-swatch"
+                                    style={{ background: CATEGORY_COLOR_VARS[category.key] ?? "var(--accent)" }}
+                                    aria-hidden="true"
+                                  />
+                                  <h3>{category.label}</h3>
+                                </div>
                                 {categoryScore?.score !== null && categoryScore?.score !== undefined && (
-                                  <span>{Math.round(categoryScore.score)}/100</span>
+                                  <span className="tabular-num">{Math.round(categoryScore.score)}/100</span>
                                 )}
                               </div>
                               <div className="finding-list">
@@ -618,8 +872,8 @@ function App() {
 
               {activeTab === "keywords" && (
                 <div className="review-section">
-                  <div className="analysis-grid">
-                    <ContentCard title="Keyword opportunities" eyebrow="SEARCH INTENT">
+                  <div className="split-columns">
+                    <SectionBlock title="Keyword opportunities">
                       <KeywordGroup
                         title="Primary keywords"
                         items={stringItems(analysis.primary_keywords)}
@@ -636,9 +890,9 @@ function App() {
                         emptyText="No long-tail keywords were identified."
                       />
                       <p className="intent-summary"><strong>Search intent:</strong> {textField(analysis, "intent", "Not classified")}</p>
-                    </ContentCard>
+                    </SectionBlock>
 
-                    <ContentCard title="Research signals" eyebrow="QUERY & SUGGESTIONS">
+                    <SectionBlock title="Research signals">
                       <p className="research-query">{textField(research, "query", "No research query available.")}</p>
                       <KeywordGroup
                         title="Suggested searches"
@@ -650,18 +904,18 @@ function App() {
                         items={stringItems(asRecord(research.title_terms).title_core_terms)}
                         emptyText="No title terms were identified."
                       />
-                    </ContentCard>
+                    </SectionBlock>
                   </div>
 
-                  <ContentCard title="Generative search answers" eyebrow="GEO">
+                  <SectionBlock title="Generative search answers">
                     {overviewQueries.length ? (
-                      <div className="geo-answer-list">
+                      <div className="flat-list">
                         {overviewQueries.map((query, index) => {
                           const alignment = overviewResults.find((item) => textField(item, "query") === query);
                           const answer = overviewAnswers[index] ?? "";
                           return (
-                            <article className="geo-answer" key={`${query}-${index}`}>
-                              <div className="geo-answer-heading">
+                            <article className="flat-row" key={`${query}-${index}`}>
+                              <div className="flat-row-heading">
                                 <h4>{query}</h4>
                                 <span className={alignment?.verified === true ? "verification verified" : "verification"}>
                                   {alignment?.verified === true ? "Source checked" : "Review answer"}
@@ -673,13 +927,13 @@ function App() {
                         })}
                       </div>
                     ) : <p className="empty-copy">No generative-search questions were identified.</p>}
-                  </ContentCard>
+                  </SectionBlock>
 
-                  <ContentCard title="Competitor headings" eyebrow="CONTENT LANDSCAPE">
+                  <SectionBlock title="Competitor headings">
                     {competitors.length ? (
-                      <div className="competitor-list">
+                      <div className="flat-list">
                         {competitors.map((competitor, index) => (
-                          <article className="competitor-card" key={`${textField(competitor, "url")}-${index}`}>
+                          <article className="flat-row competitor-row" key={`${textField(competitor, "url")}-${index}`}>
                             <h4>{textField(competitor, "url", `Competitor ${index + 1}`)}</h4>
                             <ul>
                               {recordItems(competitor.headings).map((heading, headingIndex) => (
@@ -693,38 +947,37 @@ function App() {
                         ))}
                       </div>
                     ) : <p className="empty-copy">No competitor heading data was available.</p>}
-                  </ContentCard>
+                  </SectionBlock>
                 </div>
               )}
 
               {activeTab === "assets" && (
                 <div className="review-section">
-                  <ContentCard title="Metadata & page structure" eyebrow="READY-TO-USE SEO ASSETS">
-                    <div className="asset-grid">
-                      <AssetCard
-                        label={`Meta title${textField(enhancement, "meta_title") ? ` · ${textField(enhancement, "meta_title").length} characters` : ""}`}
+                  <SectionBlock title="Metadata & page structure">
+                    <dl className="asset-table">
+                      <AssetRow
+                        label={`Meta title${textField(enhancement, "meta_title") ? ` (${textField(enhancement, "meta_title").length} chars)` : ""}`}
                         value={textField(enhancement, "meta_title")}
                       />
-                      <AssetCard
-                        label={`Meta description${textField(enhancement, "meta_description") ? ` · ${textField(enhancement, "meta_description").length} characters` : ""}`}
+                      <AssetRow
+                        label={`Meta description${textField(enhancement, "meta_description") ? ` (${textField(enhancement, "meta_description").length} chars)` : ""}`}
                         value={textField(enhancement, "meta_description")}
-                        className="asset-card-wide"
                       />
-                      <AssetCard label="URL slug" value={textField(enhancement, "slug")} />
-                      <AssetCard label="Suggested H1" value={textField(enhancement, "h1_suggestion")} />
-                    </div>
+                      <AssetRow label="URL slug" value={textField(enhancement, "slug")} />
+                      <AssetRow label="Suggested H1" value={textField(enhancement, "h1_suggestion")} />
+                    </dl>
                     {!textField(enhancement, "meta_title") && !textField(enhancement, "meta_description") && (
                       <p className="empty-copy">No metadata recommendations were returned.</p>
                     )}
                     <KeywordGroup title="Suggested heading outline" items={stringItems(enhancement.outline)} emptyText="No outline was suggested." />
-                  </ContentCard>
+                  </SectionBlock>
 
-                  <div className="analysis-grid">
-                    <ContentCard title="FAQs & image descriptions" eyebrow="CONTENT ENHANCEMENTS">
+                  <div className="split-columns">
+                    <SectionBlock title="FAQs & image alt text">
                       {recordItems(enhancement.faqs).length ? (
-                        <div className="faq-list">
+                        <div className="flat-list">
                           {recordItems(enhancement.faqs).map((faq, index) => (
-                            <article className="faq-item" key={`${textField(faq, "question")}-${index}`}>
+                            <article className="flat-row" key={`${textField(faq, "question")}-${index}`}>
                               <h4>{textField(faq, "question")}</h4>
                               <p>{textField(faq, "answer")}</p>
                             </article>
@@ -732,35 +985,56 @@ function App() {
                         </div>
                       ) : <p className="empty-copy">No FAQ suggestions were returned.</p>}
                       <KeywordGroup title="Image alt text" items={stringItems(enhancement.image_alt_text)} emptyText="No image alt text was suggested." />
-                    </ContentCard>
+                    </SectionBlock>
 
-                    <ContentCard title="Links & next step" eyebrow="ON-PAGE ACTIONS">
-                      <KeywordGroup title="Internal links" items={stringItems(enhancement.internal_links)} emptyText="No internal links were suggested." />
+                    <SectionBlock title="Links & call to action">
+                      <KeywordGroup title="Internal links" items={stringItems(enhancement.internal_links)} emptyText="No verified sitemap URLs configured yet. Use the examples below to add your own." />
                       <KeywordGroup title="External links" items={stringItems(enhancement.external_links)} emptyText="No external links were suggested." />
-                      <AssetCard label="Call to action" value={textField(enhancement, "cta")} />
-                    </ContentCard>
+                      <div className="link-examples-guide">
+                        <h4>Examples of links that improve your Links score</h4>
+                        <div className="link-examples-columns">
+                          <div>
+                            <strong>Internal links (your own website)</strong>
+                            <ul>
+                              <li>Service pages: <code>/services/sql-optimization</code></li>
+                              <li>Related case studies: <code>/case-studies/logistics-platform</code></li>
+                              <li>Capability pages: <code>/capabilities/dotnet-development</code></li>
+                              <li>Contact page: <code>/contact</code></li>
+                            </ul>
+                          </div>
+                          <div>
+                            <strong>External links (authoritative sources)</strong>
+                            <ul>
+                              <li>Official tech docs (Microsoft SQL, .NET, AWS SQS/S3)</li>
+                              <li>Client or product website homepage</li>
+                              <li>Industry standards or benchmark reports</li>
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                      <dl className="asset-table">
+                        <AssetRow label="Call to action" value={textField(enhancement, "cta")} />
+                      </dl>
+                    </SectionBlock>
                   </div>
 
                   {jsonLd && (
-                    <ContentCard title="Structured data" eyebrow="JSON-LD">
+                    <SectionBlock title="Structured data (JSON-LD)">
                       <pre className="code-preview">{jsonLd}</pre>
-                    </ContentCard>
+                    </SectionBlock>
                   )}
                 </div>
               )}
 
               {activeTab === "rewrites" && (
                 <div className="review-section">
-                  <ContentCard title="Recommended content rewrites" eyebrow="BEFORE → AFTER">
+                  <SectionBlock title="Recommended content rewrites">
                     {rewrites.length ? (
-                      <div className="rewrite-list">
+                      <div className="flat-list">
                         {rewrites.map((rewrite, index) => (
-                          <article className="rewrite-card" key={`${textField(rewrite, "location", textField(rewrite, "section"))}-${index}`}>
+                          <article className="rewrite-row" key={`${textField(rewrite, "location", textField(rewrite, "section"))}-${index}`}>
                             <div className="rewrite-heading">
-                              <div>
-                                <span className="eyebrow">{textField(rewrite, "section", "CONTENT")}</span>
-                                <h4>{textField(rewrite, "location", "Suggested improvement")}</h4>
-                              </div>
+                              <h4>{textField(rewrite, "location", textField(rewrite, "section", "Suggested improvement"))}</h4>
                               {textField(rewrite, "why") && <p>{textField(rewrite, "why")}</p>}
                             </div>
                             <div className="rewrite-columns">
@@ -771,64 +1045,185 @@ function App() {
                         ))}
                       </div>
                     ) : <p className="empty-copy">No content rewrites were suggested for this document.</p>}
-                  </ContentCard>
+                  </SectionBlock>
 
-                  <div className="analysis-grid">
-                    <ContentCard title="Readability review" eyebrow="CLEARER WRITING">
+                  <div className="split-columns">
+                    <SectionBlock title="Readability review">
                       <p className="review-summary">{textField(readabilityReview, "summary", "No additional readability summary was returned.")}</p>
                       <KeywordGroup title="What works" items={stringItems(readabilityReview.strengths)} emptyText="No strengths were listed." />
                       <KeywordGroup title="Suggested improvements" items={stringItems(readabilityReview.improvements)} emptyText="No further improvements were listed." />
-                    </ContentCard>
+                    </SectionBlock>
 
-                    <ContentCard title="Sentence-level suggestions" eyebrow="DETERMINISTIC CHECKS">
+                    <SectionBlock title="Sentence-level suggestions">
                       {sentenceRewrites.length ? (
-                        <div className="sentence-rewrite-list">
+                        <div className="flat-list">
                           {sentenceRewrites.map((rewrite, index) => (
-                            <article className="sentence-rewrite" key={`${textField(rewrite, "location")}-${index}`}>
-                              <span>{textField(rewrite, "location", `Sentence ${index + 1}`)}</span>
+                            <article className="flat-row sentence-rewrite" key={`${textField(rewrite, "location")}-${index}`}>
+                              <span className="sentence-label">{textField(rewrite, "location", `Sentence ${index + 1}`)}</span>
                               <p><strong>Before:</strong> {textField(rewrite, "before")}</p>
                               <p><strong>After:</strong> {textField(rewrite, "after")}</p>
                             </article>
                           ))}
                         </div>
                       ) : <p className="empty-copy">No sentence-level rewrite examples were generated.</p>}
-                    </ContentCard>
+                    </SectionBlock>
                   </div>
                 </div>
               )}
 
               {activeTab === "optimized" && (
                 <div className="review-section">
-                  <ContentCard title="Optimized case study" eyebrow="READY TO USE" className="markdown-card">
-                    {optimizedBodyMarkdown
-                      ? <pre className="markdown-preview">{optimizedBodyMarkdown}</pre>
+                  {projectedOverallCurrent !== null && projectedOverallAfter !== null && (
+                    <section className="surface-box" aria-labelledby="projection-title">
+                      <div className="box-head box-head-split">
+                        <div>
+                          <h2 id="projection-title">Projected score after applying changes</h2>
+                          <p>Comparison of your uploaded document against the assembled optimized version.</p>
+                        </div>
+                        <div className="projection-hero-ring">
+                          <ScoreRing
+                            score={projectedOverallAfter}
+                            size={76}
+                            strokeWidth={7}
+                            colorVar="var(--cat-quality)"
+                            label="Projected overall SEO score"
+                          />
+                          <div className="projection-hero-meta">
+                            <span className="projection-before-label">From {projectedOverallCurrent}/100</span>
+                            <span className={`delta-badge ${projectedOverallDelta > 0 ? "" : "delta-badge-muted"}`}>
+                              {projectedOverallDelta > 0 ? `+${projectedOverallDelta} pts lift` : "Score maintained"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {projectedCategories.length > 0 && (
+                        <div className="projection-grid">
+                          {projectedCategories.map((cat) => {
+                            const key = textField(cat, "key", textField(cat, "label"));
+                            const label = textField(cat, "label", key);
+                            const curr = typeof cat.current === "number" ? cat.current : 0;
+                            const proj = typeof cat.projected === "number" ? cat.projected : curr;
+                            const delta = typeof cat.delta === "number" ? cat.delta : proj - curr;
+                            const reason = textField(cat, "reason");
+                            const color = CATEGORY_COLOR_VARS[key] ?? "var(--accent)";
+                            return (
+                              <article className="projection-cell" key={key}>
+                                <div className="projection-cell-head">
+                                  <span>{label}</span>
+                                  <span className={`delta-inline ${delta > 0 ? "" : "delta-inline-muted"}`}>
+                                    {delta > 0 ? `+${delta}` : "0"}
+                                  </span>
+                                </div>
+                                <div className="projection-scores">
+                                  <span>{curr}</span>
+                                  <span className="projection-sep">to</span>
+                                  <strong>{proj}<small>/100</small></strong>
+                                </div>
+                                <div className="score-track projection-track" aria-hidden="true">
+                                  <span className="track-projected" style={{ width: `${Math.max(0, Math.min(100, proj))}%`, background: color, opacity: 0.35 }} />
+                                  <span className="track-current" style={{ width: `${Math.max(0, Math.min(100, curr))}%`, background: color }} />
+                                </div>
+                                {reason && <p className="score-cell-caption">{reason}</p>}
+                              </article>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {remainingOpportunities.length > 0 && (
+                        <div className="opportunity-note">
+                          <strong>Additional points requiring your verified source facts:</strong>
+                          <ul>
+                            {remainingOpportunities.map((item, index) => <li key={index}>{item}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {appliedChanges.length > 0 && (
+                    <SectionBlock title="Changes applied to this version">
+                      <ul className="applied-changes-list">
+                        {appliedChanges.map((change, index) => <li key={`${change}-${index}`}>{change}</li>)}
+                      </ul>
+                    </SectionBlock>
+                  )}
+
+                  <SectionBlock title="Optimized case study" className="markdown-section">
+                    <div className="optimized-toolbar">
+                      <div className="view-toggle" role="group" aria-label="Optimized content format">
+                        <button
+                          type="button"
+                          className={`toggle-btn ${optimizedView === "clean" ? "active" : ""}`}
+                          onClick={() => setOptimizedView("clean")}
+                        >
+                          Clean Copy
+                        </button>
+                        <button
+                          type="button"
+                          className={`toggle-btn ${optimizedView === "publish" ? "active" : ""}`}
+                          onClick={() => setOptimizedView("publish")}
+                        >
+                          Publish Markdown + JSON-LD
+                        </button>
+                      </div>
+                      <div className="download-actions">
+                        <button
+                          type="button"
+                          className="button button-outline button-small"
+                          onClick={() => copyOptimizedText(optimizedView === "clean" ? optimizedBodyMarkdown : optimizedMarkdown)}
+                        >
+                          {copiedOptimized ? "Copied" : "Copy text"}
+                        </button>
+                        {optimizedMarkdown && (
+                          <button
+                            type="button"
+                            className="button button-outline button-small"
+                            onClick={() => downloadText(
+                              `${textField(enhancement, "slug", "optimized-case-study") || "optimized-case-study"}.md`,
+                              optimizedView === "clean" ? optimizedBodyMarkdown : optimizedMarkdown,
+                              "text/markdown;charset=utf-8",
+                            )}
+                          >
+                            Download .md
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="button button-primary button-small"
+                          onClick={exportDocx}
+                          disabled={exporting}
+                        >
+                          {exporting ? "Preparing DOCX…" : docxDownloaded ? "DOCX Downloaded" : "Download DOCX"}
+                        </button>
+                      </div>
+                    </div>
+                    {(optimizedView === "clean" ? optimizedBodyMarkdown : optimizedMarkdown)
+                      ? <pre className="markdown-preview">{optimizedView === "clean" ? optimizedBodyMarkdown : optimizedMarkdown}</pre>
                       : <p className="empty-copy">No optimized copy was returned.</p>}
-                  </ContentCard>
+                  </SectionBlock>
                 </div>
               )}
 
               {activeTab === "page" && (
                 <div className="review-section">
-                  {generatedMarkdown ? (
-                    <ContentCard title="Static case-study page brief" eyebrow="SOURCE-EVIDENCE CHECKED" className="markdown-card">
-                      <pre className="markdown-preview">{generatedMarkdown}</pre>
-                    </ContentCard>
-                  ) : auth.authorized ? (
-                    <ContentCard title="Generate a page brief" eyebrow="OPTIONAL">
-                      <p className="section-copy">Select “Generate Case Study Page” before analyzing a document to create a source-backed publishing brief.</p>
-                    </ContentCard>
-                  ) : (
-                    <ContentCard title="Page generation is access-restricted" eyebrow="OPTIONAL">
-                      <p className="section-copy">Sign in with the authorized Google account to request a case-study page brief.</p>
-                      <a href="/api/auth/login" className="button button-outline">Sign in with Google</a>
-                    </ContentCard>
-                  )}
+                  <StaticPagePreview
+                    preview={pagePreview}
+                    markdown={generatedMarkdown}
+                    onDownload={downloadText}
+                    onCelebrate={celebrate}
+                  />
                 </div>
               )}
             </div>
           </section>
         )}
-        <footer className="page-footer"><span>Thoughtful optimization for stories worth finding.</span><span>CASE STUDY OPTIMIZER</span></footer>
+
+        <footer className="page-footer">
+          <span>Case Study Optimizer</span>
+          <span>SEO and GEO review for B2B case studies</span>
+        </footer>
       </main>
     </div>
   );

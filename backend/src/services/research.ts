@@ -140,16 +140,21 @@ export async function research(document: ParsedDocument, sitemapUrls: string[] =
     const urls = [...new Set($(".result__a").toArray()
       .map((element) => resultUrl($(element).attr("href") ?? ""))
       .filter(Boolean))].slice(0, 3);
-    for (const url of urls) {
+    await Promise.all(urls.map(async (url) => {
       try {
         const headings = await competitorHeadings(url, timeoutMs);
         if (headings.length) competitors.push({ url, headings });
       } catch (error) {
-        const host = new URL(url).hostname;
+        let host = url;
+        try {
+          host = new URL(url).hostname;
+        } catch {
+          // keep raw url fallback
+        }
         const detail = error instanceof Error && error.message.startsWith("HTTP ") ? error.message : "request timed out or failed";
         warnings.push(`Competitor research for ${host} was skipped (${detail}).`);
       }
-    }
+    }));
   } catch (error) {
     const detail = error instanceof Error && error.message.startsWith("HTTP ") ? error.message : "request timed out or failed";
     warnings.push(`Competitor heading research was unavailable (${detail}).`);

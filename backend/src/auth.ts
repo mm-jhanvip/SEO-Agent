@@ -14,7 +14,11 @@ function googleClient(): OAuth2Client | null {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
   if (!clientId || !clientSecret) return null;
-  const baseUrl = process.env.APP_BASE_URL?.trim() || process.env.APP_URL?.trim();
+  const configuredBase = process.env.APP_BASE_URL?.trim();
+  const publicBase = process.env.APP_URL?.trim();
+  const baseUrl = configuredBase && !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/i.test(configuredBase)
+    ? configuredBase
+    : (publicBase || configuredBase);
   if (!baseUrl) return null;
   return new OAuth2Client(
     clientId,
