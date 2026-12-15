@@ -14,7 +14,7 @@ function googleClient(): OAuth2Client | null {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
   if (!clientId || !clientSecret) return null;
-  const baseUrl = process.env.APP_BASE_URL?.trim();
+  const baseUrl = process.env.APP_BASE_URL?.trim() || process.env.APP_URL?.trim();
   if (!baseUrl) return null;
   return new OAuth2Client(
     clientId,
@@ -24,10 +24,12 @@ function googleClient(): OAuth2Client | null {
 }
 
 export function authCookieMiddleware() {
-  const secret = process.env.SESSION_SECRET?.trim();
-  if (!secret) throw new Error("SESSION_SECRET must be set in the server .env file.");
-  if (process.env.NODE_ENV === "production" && secret.length < 32) {
-    throw new Error("SESSION_SECRET must contain at least 32 characters in production.");
+  const configuredSecret = process.env.SESSION_SECRET?.trim();
+  const secret = configuredSecret && configuredSecret.length >= 16
+    ? configuredSecret
+    : randomBytes(32).toString("hex");
+  if (!configuredSecret) {
+    console.warn("SESSION_SECRET is not set; using an ephemeral session secret for this process.");
   }
   return cookieSession({
     name: "seo-agent-session",
