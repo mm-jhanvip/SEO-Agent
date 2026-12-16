@@ -1,7 +1,8 @@
-import { ChangeEvent, DragEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { getSeoScoreBreakdown, SEO_SCORE_CATEGORIES } from "./seoScores";
 import { PagePreviewData, StaticPagePreview } from "./StaticPagePreview";
 import { AnalysisProgress, CelebrationToast, ScoreRing, useCountUp } from "./PlayfulWidgets";
+import { GuidelinesModal } from "./GuidelinesPanel";
 
 type AnalysisResult = {
   document?: unknown;
@@ -370,6 +371,9 @@ function App() {
   const [celebrationMessage, setCelebrationMessage] = useState("");
   const [optimizedView, setOptimizedView] = useState<"clean" | "publish">("clean");
   const [activeTab, setActiveTab] = useState<ReviewTabId>("score");
+  const [guidelinesOpen, setGuidelinesOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -403,6 +407,26 @@ function App() {
     setError("");
     setResult(null);
     setActiveTab("score");
+  }
+
+  function clearSelectedFile(event?: MouseEvent<HTMLButtonElement>) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+    setFile(null);
+    setIsDragging(false);
+    setError("");
+    setResult(null);
+    setActiveTab("score");
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   }
 
   function chooseFile(event: ChangeEvent<HTMLInputElement>) {
@@ -444,6 +468,12 @@ function App() {
       return;
     }
 
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setLoading(true);
     setError("");
     setResult(null);
@@ -451,12 +481,14 @@ function App() {
 
     try {
       const fileBytes = await file.arrayBuffer();
+      if (controller.signal.aborted) return;
       const contentBase64 = arrayBufferToBase64(fileBytes);
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         redirect: "manual",
+        signal: controller.signal,
         body: JSON.stringify({
           filename: file.name,
           contentBase64,
@@ -486,8 +518,12 @@ function App() {
       setActiveTab("score");
       celebrate("Audit complete — your scores, rewrites, and static page preview are ready.");
     } catch (reason) {
+      if (reason instanceof DOMException && reason.name === "AbortError") return;
       setError(reason instanceof Error ? reason.message : "Something went wrong while analyzing your file.");
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setLoading(false);
     }
   }
@@ -600,6 +636,12 @@ function App() {
   return (
     <div className="app-shell">
       <CelebrationToast message={celebrationMessage} />
+      <GuidelinesModal
+        open={guidelinesOpen}
+        hasResults={Boolean(result)}
+        onClose={() => setGuidelinesOpen(false)}
+        onOpenTab={(tab) => setActiveTab(tab)}
+      />
 
       <header className="topbar">
         <div className="topbar-inner">
@@ -608,6 +650,13 @@ function App() {
             <span className="brand-name">Case Study <span className="brand-light">Optimizer</span></span>
           </a>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={() => setGuidelinesOpen(true)}
+            >
+              <span>Guidelines</span>
+            </button>
             <button
               type="button"
               className="theme-toggle"
@@ -645,6 +694,7 @@ function App() {
                 onDrop={handleDrop}
               >
                 <input
+                  ref={fileInputRef}
                   type="file"
                   accept={ACCEPTED_FILES}
                   onChange={chooseFile}
@@ -658,6 +708,14 @@ function App() {
                       <span className="drop-title">{file.name}</span>
                       <span className="drop-hint">{formatFileSize(file.size)} — click or drop another file to replace</span>
                     </div>
+                    <button
+                      type="button"
+                      className="file-cancel-btn"
+                      onClick={clearSelectedFile}
+                      aria-label={`Remove ${file.name} and choose a new file`}
+                    >
+                      Cancel
+                    </button>
                   </div>
                 ) : (
                   <>
@@ -684,9 +742,20 @@ function App() {
                 </span>
               </label>
 
-              <button className="button button-primary analyze-button" type="submit" disabled={loading}>
-                {loading ? <><span className="spinner" /> Running SEO audit…</> : "Analyze case study"}
-              </button>
+              <div className="analyze-actions-row">
+                <button className="button button-primary analyze-button" type="submit" disabled={loading}>
+                  {loading ? <><span className="spinner" /> Running SEO audit…</> : "Analyze case study"}
+                </button>
+                {(loading || file) && (
+                  <button
+                    type="button"
+                    className="button button-outline cancel-file-button"
+                    onClick={clearSelectedFile}
+                  >
+                    {loading ? "Cancel audit" : "Clear file"}
+                  </button>
+                )}
+              </div>
 
               {loading && file && <AnalysisProgress filename={file.name} />}
             </form>
@@ -723,7 +792,7 @@ function App() {
           </aside>
         </section>
 
-        {error && <div className="alert alert-error" role="alert"><strong>Error:</strong> {error}</div>}
+        {error && <div className="alert alert-error" role="alert">{error}</div>}
 
         {result && (
           <section className="results" aria-live="polite">

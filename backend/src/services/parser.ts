@@ -525,7 +525,9 @@ export async function parseDocument(filename: string, data: Buffer): Promise<Par
       level: element.tagName.toLowerCase(),
       text: $(element).text().trim(),
     })).filter((heading) => heading.text);
-    links = [...new Set($("a[href]").toArray().map((element) => $(element).attr("href")?.trim() ?? "").filter(Boolean))];
+    const hrefLinks = $("a[href]").toArray().map((element) => $(element).attr("href")?.trim() ?? "").filter(Boolean);
+    const relativePathMatches = [...rawText.matchAll(/\(\s*(\/[a-z0-9][a-z0-9/_-]*)\s*\)/gi)].map((match) => match[1].trim());
+    links = [...new Set([...hrefLinks, ...relativePathMatches])];
   } else if (extension === ".html" || extension === ".htm") {
     const $ = load(data.toString("utf8"));
     title = $("title").first().text().trim();

@@ -489,6 +489,91 @@ describe("optimized case study score projection and DOCX export", () => {
     expect(facts.links.deterministic_points).toBe(70);
     expect(facts.content_structure.exact_score).toBe(100);
   });
+
+  it("produces a 90+ optimized score and preserves 90+ rubric signals when the exported DOCX is re-uploaded", async () => {
+    const messyDraft = [
+      "Scaling Truckast Dispatch Platform",
+      "",
+      "Truckast faced major SQL Server CPU spikes during peak morning concrete pours across 45 regional dispatch sites, which slowed order screens for dispatchers, caused delayed truck scheduling, and forced teams to restart database jobs while handling over 1200 daily orders without clear index visibility across legacy stored procedures that had grown for years without query tuning or execution plan reviews.",
+      "",
+      "Our .NET and SQL Server engineering team audited execution plans, rewrote the heaviest stored procedures, and rebuilt missing composite indexes across the dispatch database, which lowered logical reads by 68% and cut peak CPU usage by 42% within 3 weeks while keeping zero downtime during live operations.",
+      "",
+      "Dispatchers now process morning pours reliably and plant managers can track deliveries in real time with faster reporting across every site.",
+    ].join("\n");
+
+    const sourceDoc = await parseDocument("messy.md", Buffer.from(messyDraft));
+    const sourceBaseline = checkSeo(sourceDoc);
+    const enhancement: Enhancement = {
+      score: 48,
+      score_breakdown: {
+        meta_tags: { score: 0, rationale: "Missing meta title and description." },
+        links: { score: 0, rationale: "No links found." },
+        readability: { score: 40, rationale: "Long sentences and dense paragraphs." },
+        content_quality: { score: 80, rationale: "Clear problem, approach, and metrics, slightly short." },
+        content_structure: { score: 70, rationale: "Needs clear H2 sections." },
+      },
+      meta_title: "Truckast SQL Server Optimization | B2B Dispatch Case Study",
+      meta_description: "See how SQL Server query tuning and .NET optimization cut peak CPU usage by 42% and logical reads by 68% across 45 concrete dispatch sites in 3 weeks.",
+      slug: "truckast-sql-server-optimization",
+      h1_suggestion: "How Truckast Cut SQL Server CPU Usage by 42%",
+      seo_issues: [],
+      rewritten_sections: [
+        {
+          section: "Outcome",
+          location: "Outcome",
+          before: "Dispatchers now process morning pours reliably and plant managers can track deliveries in real time with faster reporting across every site.",
+          text: "Dispatchers now run peak morning pours without slowdowns. Plant managers track every truck clearly with fast site reports.",
+          why: "Shortens the closing sentence for clear B2B readability.",
+        },
+      ],
+      faqs: [
+        {
+          question: "How much did SQL Server CPU usage drop?",
+          answer: "Peak SQL Server CPU usage dropped by 42% in 3 weeks. Logical reads also fell by 68% across core stored procedures.",
+        },
+        {
+          question: "Were dispatch operations interrupted during the rollout?",
+          answer: "No. The team tuned indexes and stored procedures with zero downtime across all 45 regional dispatch sites.",
+        },
+        {
+          question: "Which technologies were optimized in this project?",
+          answer: "The work focused on SQL Server execution plans, composite indexes, stored procedures, and the .NET dispatch backend.",
+        },
+      ],
+      cta: "Ready to fix slow database queries? Talk with our engineering team to review your SQL Server workload.",
+      internal_links: [],
+      external_links: [],
+    };
+
+    const optimized = buildOptimizedCaseStudy(sourceDoc, enhancement, sourceBaseline);
+    expect(optimized.score_projection.overall_projected).toBeGreaterThanOrEqual(90);
+
+    const docxBuffer = await buildOptimizedDocx(optimized, enhancement);
+    const reparsedDocx = await parseDocument("truckast-optimized.docx", docxBuffer);
+    const reparsedBaseline = checkSeo(reparsedDocx);
+    const reparsedFacts = computeRubricFacts(reparsedDocx, reparsedBaseline);
+
+    expect(reparsedFacts.meta.title_in_50_60).toBe(true);
+    expect(reparsedFacts.meta.description_in_140_160).toBe(true);
+    expect(reparsedFacts.meta.max_score).toBe(100);
+    expect(reparsedFacts.links.total_count).toBeGreaterThanOrEqual(3);
+    expect(reparsedFacts.links.internal_count).toBeGreaterThanOrEqual(1);
+    expect(reparsedFacts.links.external_count).toBeGreaterThanOrEqual(1);
+    expect(reparsedFacts.links.max_score).toBe(100);
+    expect(reparsedFacts.content_structure.exact_score).toBe(100);
+    expect(reparsedBaseline.signals.long_paragraph_count).toBe(0);
+    expect(reparsedBaseline.signals.long_sentence_count).toBe(0);
+    expect(reparsedFacts.readability.exact_score).toBeGreaterThanOrEqual(85);
+
+    const reparsedMaxOverall = Math.round(
+      (reparsedFacts.meta.max_score
+        + reparsedFacts.links.max_score
+        + reparsedFacts.readability.exact_score
+        + reparsedFacts.content_quality.max_score
+        + reparsedFacts.content_structure.exact_score) / 5,
+    );
+    expect(reparsedMaxOverall).toBeGreaterThanOrEqual(90);
+  });
 });
 
 describe("Gemini spike rotation and key/model failover", () => {

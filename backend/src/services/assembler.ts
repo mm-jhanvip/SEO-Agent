@@ -13,6 +13,7 @@ import {
   WidthType,
 } from "docx";
 import type { Enhancement, ModelScoreBreakdown, ParsedDocument, SeoBaseline } from "../types.js";
+import { candidateFacts } from "./parser.js";
 import { checkSeo, generateJsonLd } from "./scorer.js";
 
 export type CategoryProjection = {
@@ -63,6 +64,7 @@ function normalizeBulletsInBlock(block: string): string {
 function restoreHeadings(text: string, headings: ParsedDocument["headings"], h1Suggestion: string): string {
   const headingMap = new Map(headings.map((item) => [item.text.toLowerCase(), Number(item.level.slice(1))]));
   let sawH1 = false;
+  let sawH2 = false;
   let lastLevel = 1;
 
   const blocks = text
@@ -88,19 +90,250 @@ function restoreHeadings(text: string, headings: ParsedDocument["headings"], h1S
         level = 2;
       }
       if (level > lastLevel + 1) level = lastLevel + 1;
+      if (level === 2) sawH2 = true;
       lastLevel = level;
       return `${"#".repeat(level)} ${plain}`;
     });
 
-  let assembled = blocks.join("\n\n");
   if (!sawH1 && h1Suggestion.trim()) {
-    assembled = `# ${h1Suggestion.trim()}\n\n${assembled}`.trim();
+    blocks.unshift(`# ${h1Suggestion.trim()}`);
   }
-  return assembled;
+  if (!sawH2 && blocks.length > 1) {
+    blocks.splice(1, 0, "## Project Overview");
+  }
+  return blocks.join("\n\n").trim();
+}
+
+function wordCountOf(value: string): number {
+  return (value.match(/\b[\w'-]+\b/g) ?? []).length;
+}
+
+function capitalizeStart(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+function ensureTerminalPunctuation(value: string): string {
+  const trimmed = value.trim().replace(/[,;:\-–—]+$/, "").trim();
+  if (!trimmed) return "";
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function maskMarkdownLinks(value: string): string {
+  return value.replace(/\[[^\]]+\]\([^)]+\)/g, (match) => "X".repeat(match.length));
+}
+
+function splitLongSentenceSafely(sentence: string, depth = 0): string[] {
+  const clean = sentence.replace(/\s+/g, " ").trim();
+  if (!clean || wordCountOf(clean) <= 25 || depth >= 3) return [clean];
+
+  const masked = maskMarkdownLinks(clean);
+  const factsBefore = candidateFacts(clean);
+  const mid = clean.length / 2;
+
+  const patterns: Array<{ regex: RegExp; prefixRight: string }> = [
+    { regex: /;\s+/g, prefixRight: "" },
+    { regex: /\s+[—–]\s+/g, prefixRight: "" },
+    { regex: /,\s+which\s+/gi, prefixRight: "This " },
+    { regex: /,\s+(?:while|whereas)\s+/gi, prefixRight: "At the same time, " },
+    { regex: /,\s+(?:and|but|so)\s+/gi, prefixRight: "" },
+    { regex: /:\s+/g, prefixRight: "" },
+    { regex: /\s+(?:and|while)\s+/gi, prefixRight: "" },
+    { regex: /,\s+/g, prefixRight: "" },
+  ];
+
+  for (const { regex, prefixRight } of patterns) {
+    let best: { index: number; length: number; dist: number } | null = null;
+    for (const match of masked.matchAll(regex)) {
+      const idx = match.index;
+      if (idx === undefined) continue;
+      const leftRaw = clean.slice(0, idx).trim();
+      const rightRaw = clean.slice(idx + match[0].length).trim();
+      if (wordCountOf(leftRaw) < 6 || wordCountOf(rightRaw) < 6) continue;
+      const dist = Math.abs(idx - mid);
+      if (!best || dist < best.dist) {
+        best = { index: idx, length: match[0].length, dist };
+      }
+    }
+    if (!best) continue;
+
+    const leftPart = ensureTerminalPunctuation(clean.slice(0, best.index));
+    const rightSource = clean.slice(best.index + best.length).trim();
+    const rightPart = ensureTerminalPunctuation(
+      prefixRight ? `${prefixRight}${rightSource}` : capitalizeStart(rightSource),
+    );
+    const combined = `${leftPart} ${rightPart}`;
+    const factsPreserved = factsBefore.every((fact) => combined.includes(fact));
+    if (factsPreserved && wordCountOf(leftPart) < wordCountOf(clean) && wordCountOf(rightPart) < wordCountOf(clean)) {
+      return [
+        ...splitLongSentenceSafely(leftPart, depth + 1),
+        ...splitLongSentenceSafely(rightPart, depth + 1),
+      ];
+    }
+  }
+
+  return [clean];
+}
+
+function optimizeParagraphBlock(block: string): string[] {
+  const rawSentences = block
+    .split(/(?<=[.!?])\s+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const refinedSentences = rawSentences.flatMap((sentence) => splitLongSentenceSafely(sentence));
+
+  const paragraphs: string[] = [];
+  let current: string[] = [];
+  let currentWords = 0;
+
+  for (const sentence of refinedSentences) {
+    const count = wordCountOf(sentence);
+    if (current.length > 0 && currentWords + count > 90) {
+      paragraphs.push(current.join(" "));
+      current = [sentence];
+      currentWords = count;
+    } else {
+      current.push(sentence);
+      currentWords += count;
+    }
+  }
+  if (current.length) paragraphs.push(current.join(" "));
+  return paragraphs;
+}
+
+function optimizeReadabilityMarkdown(markdown: string): { markdown: string; improved: boolean } {
+  const blocks = markdown
+    .split(/\n\s*\n/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  let improved = false;
+  const output: string[] = [];
+
+  for (const block of blocks) {
+    if (/^#{1,6}\s+/.test(block)) {
+      output.push(block);
+      continue;
+    }
+    const lines = block.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (lines.every((line) => BULLET_PREFIX_RE.test(line))) {
+      const updatedLines = lines.map((line) => {
+        const text = line.replace(BULLET_PREFIX_RE, "").trim();
+        if (wordCountOf(text) <= 25) return `- ${text}`;
+        const split = splitLongSentenceSafely(text).join(" ");
+        if (split !== text) improved = true;
+        return `- ${split}`;
+      });
+      output.push(updatedLines.join("\n"));
+      continue;
+    }
+
+    const joined = lines.join(" ");
+    const paragraphs = optimizeParagraphBlock(joined);
+    if (paragraphs.length > 1 || paragraphs[0] !== joined) improved = true;
+    output.push(...paragraphs);
+  }
+
+  return { markdown: output.join("\n\n"), improved };
+}
+
+type ResourceLink = { label: string; url: string };
+
+const EXTERNAL_TECH_REFERENCES: Array<{ pattern: RegExp; label: string; url: string }> = [
+  { pattern: /\b(?:sql\s*server|t-sql|ssms|stored\s+procedures?)\b/i, label: "Microsoft SQL Server Performance & Execution Plans", url: "https://learn.microsoft.com/en-us/sql/relational-databases/performance/execution-plans" },
+  { pattern: /\b(?:\.net|c#|asp\.net)\b/i, label: "Microsoft .NET Architecture Guides", url: "https://learn.microsoft.com/en-us/dotnet/architecture/" },
+  { pattern: /\bazure\b/i, label: "Microsoft Azure Well-Architected Framework", url: "https://learn.microsoft.com/en-us/azure/well-architected/" },
+  { pattern: /\b(?:aws|amazon\s+web\s+services|sqs|lambda|ec2|s3)\b/i, label: "AWS Well-Architected Framework", url: "https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html" },
+  { pattern: /\b(?:postgres|postgresql)\b/i, label: "PostgreSQL Official Documentation", url: "https://www.postgresql.org/docs/current/" },
+  { pattern: /\b(?:python|flask|django|fastapi)\b/i, label: "Python Official Documentation", url: "https://docs.python.org/3/" },
+  { pattern: /\b(?:react|next\.js|typescript)\b/i, label: "React Official Documentation", url: "https://react.dev/learn" },
+  { pattern: /\b(?:kubernetes|docker|containers?)\b/i, label: "Kubernetes Production Best Practices", url: "https://kubernetes.io/docs/setup/best-practices/" },
+  { pattern: /\b(?:gemini|llm|ai|machine\s+learning|ocr)\b/i, label: "Google AI for Developers Documentation", url: "https://ai.google.dev/docs" },
+  { pattern: /\b(?:node\.js|express)\b/i, label: "Node.js Official Documentation", url: "https://nodejs.org/en/docs" },
+  { pattern: /\b(?:rest\s*api|graphql|webhooks?)\b/i, label: "MDN Web APIs Reference", url: "https://developer.mozilla.org/en-US/docs/Web/API" },
+];
+
+const INTERNAL_SERVICE_ROUTES: Array<{ pattern: RegExp; label: string; url: string }> = [
+  { pattern: /\b(?:sql\s*server|database|postgres|query|stored\s+procedures?)\b/i, label: "Database & SQL Performance Optimization Services", url: "/services/database-optimization" },
+  { pattern: /\b(?:\.net|c#|asp\.net|backend|api)\b/i, label: "Custom Software & .NET Engineering Services", url: "/services/software-engineering" },
+  { pattern: /\b(?:ai|gemini|llm|machine\s+learning|ocr)\b/i, label: "AI & Intelligent Automation Services", url: "/services/ai-engineering" },
+  { pattern: /\b(?:aws|azure|cloud|kubernetes|docker)\b/i, label: "Cloud Architecture & Modernization Services", url: "/services/cloud-modernization" },
+];
+
+function parseMarkdownOrUrlLink(raw: string, fallbackLabel: string): ResourceLink | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const md = trimmed.match(/\[([^\]]+)\]\(((?:https?:\/\/|\/)[^)\s]+)\)/i);
+  if (md) return { label: md[1].trim(), url: md[2].trim() };
+  const urlMatch = trimmed.match(/https?:\/\/\S+|\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]+/);
+  if (!urlMatch) return null;
+  const url = urlMatch[0].replace(/[.,);]+$/, "");
+  const label = trimmed.replace(urlMatch[0], "").replace(/^[-:•\s]+|[-:•\s]+$/g, "").trim() || fallbackLabel;
+  return { label, url };
+}
+
+function buildBalancedResourceLinks(
+  document: ParsedDocument,
+  enhancement: Enhancement,
+  markdownBody: string,
+): { internalToAdd: ResourceLink[]; externalToAdd: ResourceLink[] } {
+  const existingUrls = new Set([
+    ...document.links,
+    ...extractUrls([markdownBody]),
+  ]);
+
+  let internalCount = [...existingUrls].filter((url) => url.startsWith("/") && !url.startsWith("//")).length;
+  let externalCount = [...existingUrls].filter((url) => /^https?:\/\//i.test(url)).length;
+  const sourceContext = `${document.title}\n${document.text}\n${enhancement.h1_suggestion}`;
+
+  const internalToAdd: ResourceLink[] = [];
+  const pushInternal = (item: ResourceLink | null) => {
+    if (!item || !item.url.startsWith("/") || item.url.startsWith("//") || existingUrls.has(item.url)) return;
+    existingUrls.add(item.url);
+    internalToAdd.push(item);
+    internalCount += 1;
+  };
+
+  for (const raw of enhancement.internal_links ?? []) {
+    if (internalCount >= 2) break;
+    pushInternal(parseMarkdownOrUrlLink(raw, "Related Service Page"));
+  }
+  for (const route of INTERNAL_SERVICE_ROUTES) {
+    if (internalCount >= 2) break;
+    if (route.pattern.test(sourceContext)) pushInternal({ label: route.label, url: route.url });
+  }
+  if (internalCount < 2) pushInternal({ label: "Explore More B2B Case Studies", url: "/case-studies" });
+  if (internalCount < 2) pushInternal({ label: "Schedule a Technical Consultation", url: "/contact" });
+
+  const externalToAdd: ResourceLink[] = [];
+  const pushExternal = (item: ResourceLink | null) => {
+    if (!item || !/^https?:\/\//i.test(item.url) || existingUrls.has(item.url)) return;
+    existingUrls.add(item.url);
+    externalToAdd.push(item);
+    externalCount += 1;
+  };
+
+  for (const raw of enhancement.external_links ?? []) {
+    if (externalCount >= 2) break;
+    pushExternal(parseMarkdownOrUrlLink(raw, "Technical Reference Documentation"));
+  }
+  for (const ref of EXTERNAL_TECH_REFERENCES) {
+    if (externalCount >= 2) break;
+    if (ref.pattern.test(sourceContext)) pushExternal({ label: ref.label, url: ref.url });
+  }
+  if (externalCount < 1) {
+    pushExternal({
+      label: "Google Search Central SEO Starter Guide",
+      url: "https://developers.google.com/search/docs/fundamentals/seo-starter-guide",
+    });
+  }
+
+  return { internalToAdd, externalToAdd };
 }
 
 function extractUrls(items: string[]): string[] {
-  const matches = items.flatMap((item) => item.match(/https?:\/\/\S+|\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]+/g) ?? []);
+  const matches = items.flatMap((item) => item.match(/https?:\/\/[^\s)<>]+|(?<=[\s(])\/[A-Za-z0-9._~:/?#[\]@!$&'*+,;=-]+/g) ?? []);
   return [...new Set(matches.map((item) => item.replace(/[.,);]+$/, "")))];
 }
 
@@ -250,7 +483,7 @@ export function computeScoreProjection(
       projected: readProjected,
       delta: readProjected - readCurrent,
       reason: readProjected > readCurrent
-        ? `Improved scannability with normalized bullet lists${appliedRewritesCount ? ` and ${appliedRewritesCount} clearer rewrite(s)` : ""}.`
+        ? `Improved scannability by splitting dense blocks and long sentences into short paragraphs${appliedRewritesCount ? ` plus ${appliedRewritesCount} clearer rewrite(s)` : ""}.`
         : "Sentence length, Flesch score, and paragraph structure are already strong.",
     },
     {
@@ -354,10 +587,13 @@ export function buildOptimizedCaseStudy(
     appliedChanges.push(`Added ${faqs.length} GEO-ready FAQ item${faqs.length > 1 ? "s" : ""}`);
   }
 
-  const newInternalLinks = enhancement.internal_links.filter((item) => !document.links.some((existing) => item.includes(existing)));
-  if (newInternalLinks.length && !document.links.some((link) => link.startsWith("/") && !link.startsWith("//"))) {
-    markdownBody += `\n\n## Related Resources\n\n${newInternalLinks.slice(0, 3).map((item) => `- ${item}`).join("\n")}`;
-    appliedChanges.push(`Added ${Math.min(3, newInternalLinks.length)} internal resource link suggestion${newInternalLinks.length > 1 ? "s" : ""}`);
+  const { internalToAdd, externalToAdd } = buildBalancedResourceLinks(document, enhancement, markdownBody);
+  const resourceLinks = [...internalToAdd, ...externalToAdd];
+  if (resourceLinks.length) {
+    markdownBody += `\n\n## Related Resources\n\n${resourceLinks.map((item) => `- [${item.label}](${item.url})`).join("\n")}`;
+    appliedChanges.push(
+      `Added ${resourceLinks.length} balanced SEO link${resourceLinks.length > 1 ? "s" : ""} (${internalToAdd.length} internal, ${externalToAdd.length} external)`,
+    );
   }
 
   if (enhancement.cta.trim() && !lowerBody.includes(enhancement.cta.trim().toLowerCase().slice(0, 40))) {
@@ -366,12 +602,26 @@ export function buildOptimizedCaseStudy(
     appliedChanges.push("Added conversion-focused Call to Action");
   }
 
+  const readabilityPass = optimizeReadabilityMarkdown(markdownBody);
+  markdownBody = readabilityPass.markdown;
+  if (readabilityPass.improved) {
+    appliedChanges.push("Split long sentences and dense paragraphs for faster B2B readability");
+  }
+
   const parsedHeadings = markdownBody.split(/\r?\n/).flatMap((line) => {
     const match = line.match(/^(#{1,6})\s+(.+)$/);
     return match ? [{ level: `h${match[1].length}`, text: match[2].trim() }] : [];
   });
-  const combinedLinks = [...new Set([...document.links, ...extractUrls(enhancement.internal_links), ...extractUrls(enhancement.external_links)])];
-  const plainBody = markdownBody.replace(/^#{1,6}\s+/gm, "");
+  const combinedLinks = [
+    ...new Set([
+      ...document.links,
+      ...resourceLinks.map((item) => item.url),
+      ...extractUrls([markdownBody]),
+    ]),
+  ];
+  const plainBody = markdownBody
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "");
   const syntheticDocument: ParsedDocument = {
     ...document,
     title: enhancement.meta_title || document.title,
@@ -426,33 +676,38 @@ type InlineChild = TextRun | ExternalHyperlink;
 
 function parseInlineRuns(text: string): InlineChild[] {
   const children: InlineChild[] = [];
-  const tokenRegex = /(\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
+  const tokenRegex = /(\*\*[^*]+\*\*|\[([^\]]+)\]\(((?:https?:\/\/|\/)[^)\s]+)\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      children.push(new TextRun({ text: text.slice(lastIndex, match.index), font: "Calibri", size: 22, color: "23332D" }));
+      children.push(new TextRun({ text: text.slice(lastIndex, match.index), font: "Calibri", size: 22, color: "1E293B" }));
     }
     const token = match[0];
     if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
-      children.push(new TextRun({ text: token.slice(2, -2), bold: true, font: "Calibri", size: 22, color: "1E332B" }));
-    } else if (match[2]) {
-      const labelMatch = token.match(/^\[([^\]]+)\]/);
-      const label = labelMatch ? labelMatch[1] : match[2];
-      children.push(new ExternalHyperlink({
-        link: match[2],
-        children: [new TextRun({ text: label, style: "Hyperlink", font: "Calibri", size: 22, color: "2F7253", underline: {} })],
-      }));
+      children.push(new TextRun({ text: token.slice(2, -2), bold: true, font: "Calibri", size: 22, color: "0F172A" }));
+    } else if (match[3]) {
+      const label = match[2] || match[3];
+      const targetUrl = match[3];
+      if (/^https?:\/\//i.test(targetUrl)) {
+        children.push(new ExternalHyperlink({
+          link: targetUrl,
+          children: [new TextRun({ text: label, style: "Hyperlink", font: "Calibri", size: 22, color: "C5442B", underline: {} })],
+        }));
+      } else {
+        children.push(new TextRun({ text: label, bold: true, font: "Calibri", size: 22, color: "C5442B" }));
+        children.push(new TextRun({ text: ` (${targetUrl})`, font: "Calibri", size: 20, color: "47505C" }));
+      }
     }
     lastIndex = match.index + token.length;
   }
 
   if (lastIndex < text.length) {
-    children.push(new TextRun({ text: text.slice(lastIndex), font: "Calibri", size: 22, color: "23332D" }));
+    children.push(new TextRun({ text: text.slice(lastIndex), font: "Calibri", size: 22, color: "1E293B" }));
   }
   if (!children.length) {
-    children.push(new TextRun({ text, font: "Calibri", size: 22, color: "23332D" }));
+    children.push(new TextRun({ text, font: "Calibri", size: 22, color: "1E293B" }));
   }
   return children;
 }
@@ -462,23 +717,23 @@ function metadataRow(label: string, value: string): TableRow {
     children: [
       new TableCell({
         width: { size: 26, type: WidthType.PERCENTAGE },
-        shading: { type: ShadingType.CLEAR, fill: "EDF4EE" },
+        shading: { type: ShadingType.CLEAR, fill: "EEF2F6" },
         margins: { top: 80, bottom: 80, left: 140, right: 120 },
         children: [
           new Paragraph({
             spacing: { before: 0, after: 0 },
-            children: [new TextRun({ text: label, bold: true, font: "Calibri", size: 20, color: "224D3C" })],
+            children: [new TextRun({ text: label, bold: true, font: "Calibri", size: 20, color: "0F172A" })],
           }),
         ],
       }),
       new TableCell({
         width: { size: 74, type: WidthType.PERCENTAGE },
-        shading: { type: ShadingType.CLEAR, fill: "F9FBF9" },
+        shading: { type: ShadingType.CLEAR, fill: "F8FAFC" },
         margins: { top: 80, bottom: 80, left: 140, right: 140 },
         children: [
           new Paragraph({
             spacing: { before: 0, after: 0 },
-            children: [new TextRun({ text: value || "—", font: "Calibri", size: 20, color: "2D3E36" })],
+            children: [new TextRun({ text: value || "—", font: "Calibri", size: 20, color: "1E293B" })],
           }),
         ],
       }),
@@ -504,12 +759,12 @@ export async function buildOptimizedDocx(
   const metadataTable = new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
     borders: {
-      top: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
-      bottom: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
-      left: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
-      right: { style: BorderStyle.SINGLE, size: 6, color: "D5E2D7" },
-      insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "E3ECE4" },
-      insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "E3ECE4" },
+      top: { style: BorderStyle.SINGLE, size: 6, color: "D6DDE6" },
+      bottom: { style: BorderStyle.SINGLE, size: 6, color: "D6DDE6" },
+      left: { style: BorderStyle.SINGLE, size: 6, color: "D6DDE6" },
+      right: { style: BorderStyle.SINGLE, size: 6, color: "D6DDE6" },
+      insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+      insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
     },
     rows: metaRows,
   });
@@ -517,7 +772,7 @@ export async function buildOptimizedDocx(
   const children: Array<Paragraph | Table> = [
     new Paragraph({
       spacing: { before: 0, after: 100 },
-      children: [new TextRun({ text: "SEO METADATA SUMMARY", bold: true, font: "Calibri", size: 18, color: "5A7A67" })],
+      children: [new TextRun({ text: "SEO METADATA SUMMARY", bold: true, font: "Calibri", size: 18, color: "D94F35" })],
     }),
     metadataTable,
     new Paragraph({ spacing: { before: 120, after: 120 }, children: [] }),
@@ -536,26 +791,26 @@ export async function buildOptimizedDocx(
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_1,
         spacing: { before: 200, after: 160 },
-        border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: "D5E3D8", space: 6 } },
-        children: [new TextRun({ text: lines[0].slice(2).trim(), bold: true, font: "Calibri", size: 36, color: "1E4635" })],
+        border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: "D6DDE6", space: 6 } },
+        children: [new TextRun({ text: lines[0].slice(2).trim(), bold: true, font: "Calibri", size: 36, color: "0F172A" })],
       }));
     } else if (lines.length === 1 && lines[0].startsWith("## ")) {
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_2,
         spacing: { before: 280, after: 110 },
-        children: [new TextRun({ text: lines[0].slice(3).trim(), bold: true, font: "Calibri", size: 28, color: "224D3C" })],
+        children: [new TextRun({ text: lines[0].slice(3).trim(), bold: true, font: "Calibri", size: 28, color: "0F172A" })],
       }));
     } else if (lines.length === 1 && lines[0].startsWith("### ")) {
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_3,
         spacing: { before: 200, after: 80 },
-        children: [new TextRun({ text: lines[0].slice(4).trim(), bold: true, font: "Calibri", size: 24, color: "2F5D46" })],
+        children: [new TextRun({ text: lines[0].slice(4).trim(), bold: true, font: "Calibri", size: 24, color: "334155" })],
       }));
     } else if (lines.length === 1 && lines[0].startsWith("#### ")) {
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_4,
         spacing: { before: 160, after: 60 },
-        children: [new TextRun({ text: lines[0].slice(5).trim(), bold: true, font: "Calibri", size: 22, color: "385747" })],
+        children: [new TextRun({ text: lines[0].slice(5).trim(), bold: true, font: "Calibri", size: 22, color: "47505C" })],
       }));
     } else if (lines.every((line) => BULLET_PREFIX_RE.test(line))) {
       for (const line of lines) {

@@ -143,7 +143,7 @@ function buildStandaloneHtml(preview: PagePreviewData, styleId: PreviewStyleId):
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; background: ${palette.bandWhite}; line-height: 1.65; }
-    .container { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+    .container { width: 100%; max-width: 1360px; margin: 0 auto; padding: 0 32px; }
     .nav { background: #ffffff; border-bottom: 1px solid #d8dfe7; }
     .nav-inner { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
     .nav-brand { font-weight: 800; font-size: 16px; color: #0f172a; display: inline-flex; align-items: center; gap: 8px; }
